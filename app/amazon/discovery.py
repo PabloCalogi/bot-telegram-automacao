@@ -1,5 +1,4 @@
 import logging
-import logging
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -25,14 +24,14 @@ DISCOVERY_MAX_PRICE = Decimal("200.0")
 DISCOVERY_MIN_RATING = Decimal("4.3")
 DISCOVERY_MIN_REVIEWS = 50
 DISCOVERY_CATEGORY_URLS = (
-    "https://www.amazon.com.br/gp/bestsellers/electronics",
-    "https://www.amazon.com.br/gp/bestsellers/kitchen",
-    "https://www.amazon.com.br/gp/bestsellers/beauty",
+    "https://www.amazon.com.br/gp/bestsellers/computers",
+    "https://www.amazon.com.br/gp/bestsellers/books",
 )
 
 ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$", re.IGNORECASE)
 ASIN_URL_PATTERN = re.compile(r"/dp/([A-Z0-9]{10})(?:[/?]|$)", re.IGNORECASE)
-PRICE_PATTERN = re.compile(r"(?:R\$\s*)?([\d.]+,\d{2})")
+PRICE_PATTERN = re.compile(r"(?:R\$\s*)?([\d.]*\d,\d{2})", re.IGNORECASE)
+CARD_PRICE_PATTERN = re.compile(r"R\$\s*([\d.]*\d,\d{2})", re.IGNORECASE)
 VOLTAGE_PATTERN = re.compile(r"\b(?:220|127|110)\s*v\b", re.IGNORECASE)
 CLOTHING_PATTERN = re.compile(
     r"\btamanho\s+(?:p|m|g|gg)\b|"
@@ -68,12 +67,75 @@ def _normalize_asin(identifier: str) -> str | None:
     return match.group(1).upper() if match else None
 
 
+def _decimal_prices(
+    text: str,
+    pattern: re.Pattern[str] = PRICE_PATTERN,
+) -> list[Decimal]:
+    normalized_text = text.replace("\xa0", " ").replace("\u202f", " ")
+    return [
+        Decimal(match.group(1).replace(".", "").replace(",", "."))
+        for match in pattern.finditer(normalized_text)
+    ]
+
+
 def _price_from_card(card: Tag) -> Decimal | None:
-    for element in card.select(".a-price .a-offscreen, .a-price-whole"):
-        match = PRICE_PATTERN.search(element.get_text(" ", strip=True))
-        if match is not None:
-            return Decimal(match.group(1).replace(".", "").replace(",", "."))
+    for selector in ('span[class*="p13n-sc-price"]', ".a-price .a-offscreen"):
+        for element in card.select(selector):
+            prices = _decimal_prices(element.get_text(" ", strip=True))
+            if prices:
+                return min(prices)
+
+    component_prices: list[Decimal] = []
+    for price_element in card.select(".a-price"):
+        whole = price_element.select_one(".a-price-whole")
+        fraction = price_element.select_one(".a-price-fraction")
+        if whole is None or fraction is None:
+            continue
+        prices = _decimal_prices(
+            f"{whole.get_text('', strip=True)}{fraction.get_text('', strip=True)}"
+        )
+        if prices:
+            component_prices.extend(prices)
+    if component_prices:
+        return min(component_prices)
+
+    card_prices = _decimal_prices(
+        card.get_text(" ", strip=True),
+        CARD_PRICE_PATTERN,
+    )
+    if card_prices:
+        return min(card_prices)
     return None
+
+
+def _format_brl_price(price: Decimal) -> str:
+    formatted = f"{price:,.2f}"
+    return formatted.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _record_price_rejection(
+    stats: _CategoryStats,
+    asin: str,
+    price: Decimal | None,
+    min_price: Decimal,
+    max_price: Decimal,
+) -> None:
+    if price is None:
+        _record_rejection(
+            stats,
+            asin,
+            "preço ausente",
+            "preço ausente no card",
+        )
+        return
+    if not min_price <= price <= max_price:
+        _record_rejection(
+            stats,
+            asin,
+            "preço fora da faixa",
+            f"preço R$ {_format_brl_price(price)} fora da faixa "
+            f"R$ {_format_brl_price(min_price)}–R$ {_format_brl_price(max_price)}",
+        )
 
 
 def _title_from_card(card: Tag) -> str:
@@ -198,12 +260,7 @@ def _extract_discovered_asins(
 
         price = _price_from_card(card)
         if price is None or not min_price <= price <= max_price:
-            _record_rejection(
-                stats,
-                asin,
-                "preço",
-                "preço ausente ou fora da faixa configurada",
-            )
+            _record_price_rejection(stats, asin, price, min_price, max_price)
             continue
         rejection = _quality_rejection_reason(card, min_rating, min_reviews)
         if rejection is not None:
@@ -230,12 +287,7 @@ def _extract_discovered_asins(
         stats.cards_found += 1
         price = _price_from_card(card)
         if price is None or not min_price <= price <= max_price:
-            _record_rejection(
-                stats,
-                asin,
-                "preço",
-                "preço ausente ou fora da faixa configurada",
-            )
+            _record_price_rejection(stats, asin, price, min_price, max_price)
             continue
         rejection = _quality_rejection_reason(card, min_rating, min_reviews)
         if rejection is not None:

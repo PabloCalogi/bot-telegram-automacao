@@ -9,7 +9,11 @@ from app.amazon.client import (
     AmazonScrapingError,
     close_amazon_session,
 )
-from app.amazon.discovery import discover_products, extract_discovered_asins
+from app.amazon.discovery import (
+    DISCOVERY_CATEGORY_URLS,
+    discover_products,
+    extract_discovered_asins,
+)
 
 
 def product_card(
@@ -18,6 +22,7 @@ def product_card(
     title: str = "Produto universal",
     rating: str | None = "4,5",
     reviews: str | None = "100",
+    price_markup: str | None = None,
 ) -> str:
     rating_html = (
         f'<span class="a-icon-alt">{rating} de 5 estrelas</span>'
@@ -29,11 +34,16 @@ def product_card(
         if reviews is not None
         else ""
     )
+    price_html = (
+        f'<span class="a-price"><span class="a-offscreen">R$ {price}</span></span>'
+        if price_markup is None
+        else price_markup
+    )
     return (
         f'<div data-asin="{asin}">'
         f'<a href="/dp/{asin}"><span class="product-title">{title}</span></a>'
         f"{rating_html}{reviews_html}"
-        f'<span class="a-price"><span class="a-offscreen">R$ {price}</span></span>'
+        f"{price_html}"
         "</div>"
     )
 
@@ -57,6 +67,82 @@ class AmazonDiscoveryTests(unittest.TestCase):
             ),
             ["B000000001", "B000000002"],
         )
+
+    def test_default_categories_are_computers_and_books(self):
+        self.assertEqual(
+            DISCOVERY_CATEGORY_URLS,
+            (
+                "https://www.amazon.com.br/gp/bestsellers/computers",
+                "https://www.amazon.com.br/gp/bestsellers/books",
+            ),
+        )
+        first_page = product_card("B000000030", "80,00")
+        second_page = product_card("B000000036", "80,00")
+        with patch(
+            "app.amazon.discovery._fetch_page",
+            side_effect=((first_page, 200), (second_page, 200)),
+        ) as fetch_page:
+            products = discover_products((), max_items=2)
+
+        self.assertEqual(products, ("B000000030", "B000000036"))
+        fetch_page.assert_has_calls(
+            [
+                call("https://www.amazon.com.br/gp/bestsellers/computers"),
+                call("https://www.amazon.com.br/gp/bestsellers/books"),
+            ]
+        )
+
+    def test_extracts_prices_from_current_card_html_variations(self):
+        page_html = (
+            product_card(
+                "B000000031",
+                "",
+                price_markup=(
+                    '<span class="_cDEzb_p13n-sc-price_3mJ9Z">R$\xa039,90</span>'
+                ),
+            )
+            + product_card(
+                "B000000032",
+                "",
+                price_markup=(
+                    '<span class="a-price"><span class="a-offscreen">'
+                    "R$ 1.299,90</span></span>"
+                ),
+            )
+            + product_card(
+                "B000000033",
+                "",
+                price_markup=(
+                    '<span class="a-price"><span class="a-price-whole">'
+                    '79<span class="a-price-decimal">,</span></span>'
+                    '<span class="a-price-fraction">90</span></span>'
+                ),
+            )
+            + product_card(
+                "B000000034",
+                "",
+                price_markup="<p>De R$ 79,90 por R$ 24,90</p>",
+            )
+            + product_card(
+                "B000000035",
+                "",
+                price_markup="<p>R$ 39,90 - R$ 79,90</p>",
+            )
+        )
+
+        with self.assertLogs("app.amazon.discovery", level="INFO") as logs:
+            products = extract_discovered_asins(
+                page_html,
+                min_price=Decimal("30"),
+                max_price=Decimal("200"),
+            )
+
+        self.assertEqual(
+            products,
+            ["B000000031", "B000000033", "B000000035"],
+        )
+        self.assertTrue(any("R$ 1.299,90" in message for message in logs.output))
+        self.assertTrue(any("R$ 24,90" in message for message in logs.output))
 
     def test_rejects_voltage_titles_except_bivolt(self):
         page_html = (
@@ -111,6 +197,7 @@ class AmazonDiscoveryTests(unittest.TestCase):
             product_card("B000000014", "80,00")
             + product_card("B000000015", "80,00", title="Aparelho 220V")
             + product_card("B000000016", "29,99")
+            + product_card("B000000026", "", price_markup="")
             + product_card("B000000017", "80,00", rating=None)
             + product_card("B000000018", "80,00", reviews=None)
             + product_card("B000000019", "80,00", rating="4,2")
@@ -135,8 +222,10 @@ class AmazonDiscoveryTests(unittest.TestCase):
         self.assertIn("Fim categoria Mais Vendidos bestsellers-test", category_summary)
         self.assertIn("status HTTP: 200", category_summary)
         self.assertIn("CAPTCHA/bloqueio: não detetado", category_summary)
-        self.assertIn("cards encontrados: 7", category_summary)
-        self.assertIn("preço: 1", category_summary)
+        self.assertIn("cards encontrados: 8", category_summary)
+        self.assertIn("preço fora da faixa: 1", category_summary)
+        self.assertIn("preço ausente: 1", category_summary)
+        self.assertTrue(any("R$ 29,99" in message for message in logs.output))
         self.assertIn("voltagem: 1", category_summary)
         self.assertIn("nota ausente: 1", category_summary)
         self.assertIn("nota abaixo do mínimo: 1", category_summary)
