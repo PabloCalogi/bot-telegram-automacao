@@ -6,6 +6,7 @@ from curl_cffi import requests
 
 from app.amazon.client import (
     AmazonAccessBlocked,
+    AmazonClient,
     AmazonProductParseError,
     AmazonScrapingError,
     _get_image_url,
@@ -72,11 +73,13 @@ class AmazonClientTests(unittest.TestCase):
         )
         self.assertEqual(product.source_url, "https://www.amazon.com.br/dp/B000000001")
         self.session_class.assert_called_once_with(
-            headers={"Accept-Language": "pt-BR,pt;q=0.9"}
+            headers={
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
+            }
         )
         self.assertEqual(
             self.session.get.call_args.kwargs["impersonate"],
-            "chrome124",
+            "chrome152",
         )
         self.assertFalse(self.session.get.call_args.kwargs["allow_redirects"])
 
@@ -101,7 +104,9 @@ class AmazonClientTests(unittest.TestCase):
             fetch_product("B000000001")
 
         self.session_class.assert_called_once_with(
-            headers={"Accept-Language": "pt-BR,pt;q=0.9"}
+            headers={
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
+            }
         )
         self.assertEqual(self.session.get.call_count, 2)
         sleep.assert_called_once_with(1.0)
@@ -143,7 +148,7 @@ class AmazonClientTests(unittest.TestCase):
                             request.kwargs["impersonate"]
                             for request in self.session.get.call_args_list
                         ],
-                        ["chrome124", "chrome120", "safari15_5"],
+                        ["chrome152", "chrome151", "safari270"],
                     )
 
     def test_missing_current_price_raises_parse_error(self):
@@ -207,6 +212,7 @@ class AmazonClientTests(unittest.TestCase):
         )
         for incomplete_page in incomplete_pages:
             with self.subTest(incomplete_page=incomplete_page):
+                close_amazon_session()
                 self.session.get.reset_mock()
                 self.session.get.side_effect = [
                     make_response(200, incomplete_page),
@@ -228,10 +234,38 @@ class AmazonClientTests(unittest.TestCase):
                         request.kwargs["impersonate"]
                         for request in self.session.get.call_args_list
                     ],
-                    ["chrome124", "chrome120"],
+                    ["chrome152", "chrome151"],
                 )
                 jitter.assert_called_once_with(2, 5)
                 sleep.assert_called_once_with(2.5)
+
+    def test_prefers_profile_that_succeeded_for_the_next_product(self):
+        client = AmazonClient()
+        self.session.get.side_effect = [
+            make_response(200, "<html><body>Resposta sem título</body></html>"),
+            make_response(200, "<html><body>Resposta sem título</body></html>"),
+            make_response(200, PRODUCT_HTML),
+            make_response(200, PRODUCT_HTML),
+        ]
+
+        with (
+            patch("app.amazon.client.time.sleep"),
+            patch("app.amazon.client.random.uniform", return_value=2.5),
+            self.assertLogs("app.amazon.client", level="INFO") as logs,
+        ):
+            client.fetch_product("B000000001")
+            client.fetch_product("B000000002")
+
+        self.assertEqual(
+            [
+                request.kwargs["impersonate"]
+                for request in self.session.get.call_args_list
+            ],
+            ["chrome152", "chrome151", "safari270", "safari270"],
+        )
+        self.assertTrue(any("perfil chrome152" in message for message in logs.output))
+        self.assertTrue(any("perfil chrome151" in message for message in logs.output))
+        self.assertTrue(any("perfil safari270" in message for message in logs.output))
 
     def test_stops_after_two_captcha_retries(self):
         self.session.get.side_effect = [

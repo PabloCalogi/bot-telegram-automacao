@@ -171,7 +171,9 @@ class AmazonDiscoveryTests(unittest.TestCase):
 
         self.assertEqual(products, ("B000000021", "B000000022"))
         session_class.assert_called_once_with(
-            headers={"Accept-Language": "pt-BR,pt;q=0.9"}
+            headers={
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
+            }
         )
         self.assertEqual(session.get.call_count, 2)
         session.close.assert_called_once()

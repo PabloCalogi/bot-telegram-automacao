@@ -20,9 +20,11 @@ REQUEST_TIMEOUT_SECONDS = 15
 REQUEST_RETRIES = 2
 REQUEST_RETRY_DELAY_SECONDS = 2
 BLOCK_PAGE_RETRIES = 2
-BLOCK_PAGE_RETRY_PROFILES = ("chrome124", "chrome120", "safari15_5")
+BLOCK_PAGE_RETRY_PROFILES = ("chrome152", "chrome151", "safari270")
 REQUEST_DELAY_RANGE_SECONDS = (1.5, 3.5)
-DEFAULT_HEADERS = {"Accept-Language": "pt-BR,pt;q=0.9"}
+DEFAULT_HEADERS = {
+    "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+}
 MAX_REDIRECTS = 3
 ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$", re.IGNORECASE)
 ASIN_URL_PATTERN = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?]|$)", re.IGNORECASE)
@@ -130,16 +132,6 @@ def _get_session() -> requests.Session:
         return _amazon_session
 
 
-def close_amazon_session() -> None:
-    global _amazon_session, _last_request_started_at
-    with _session_lock:
-        session = _amazon_session
-        _amazon_session = None
-        _last_request_started_at = None
-        if session is not None:
-            session.close()
-
-
 def _session_get(
     url: str,
     *,
@@ -191,8 +183,9 @@ def _get_response(
                     raise
                 logger.warning(
                     "Falha temporária na conexão com a Amazon (%s); "
-                    "nova tentativa %s/%s em %s segundos.",
+                    "perfil %s, nova tentativa %s/%s em %s segundos.",
                     type(exc).__name__,
+                    impersonate,
                     attempt + 1,
                     REQUEST_RETRIES,
                     REQUEST_RETRY_DELAY_SECONDS,
@@ -201,8 +194,10 @@ def _get_response(
 
         if response.status_code in (403, 503):
             logger.error(
-                "A Amazon recusou ou temporariamente bloqueou a consulta (HTTP %s): %s",
+                "A Amazon recusou ou temporariamente bloqueou a consulta "
+                "(HTTP %s, perfil %s): %s",
                 response.status_code,
+                impersonate,
                 current_url,
             )
             response.close()
@@ -401,71 +396,117 @@ def _parse_product(html: str, page_url: str, asin: str) -> Product:
     )
 
 
-def fetch_product(identifier: str) -> Product:
-    """Fetch a product, retrying blocked or incomplete HTML with rotating profiles."""
-    url = _normalize_identifier(identifier)
-    for attempt in range(BLOCK_PAGE_RETRIES + 1):
-        response = None
-        retry_reason = ""
-        try:
-            response = _get_response(
-                url,
-                impersonate=BLOCK_PAGE_RETRY_PROFILES[
-                    attempt % len(BLOCK_PAGE_RETRY_PROFILES)
-                ],
+class AmazonClient:
+    def __init__(self) -> None:
+        self._preferred_profile: str | None = None
+
+    def fetch_product(self, identifier: str) -> Product:
+        """Fetch a product, preferring the last profile that returned valid data."""
+        url = _normalize_identifier(identifier)
+        profiles = BLOCK_PAGE_RETRY_PROFILES
+        if self._preferred_profile in profiles:
+            profiles = (
+                self._preferred_profile,
+                *(profile for profile in profiles if profile != self._preferred_profile),
             )
-            if _is_amazon_block_page(response.text):
-                logger.warning("Bloqueio de CAPTCHA/Robot Check detectado.")
-                raise AmazonAccessBlocked(
-                    f"Bloqueio/CAPTCHA detectado na resposta HTTP "
-                    f"{response.status_code}."
+
+        for attempt in range(BLOCK_PAGE_RETRIES + 1):
+            profile = profiles[attempt % len(profiles)]
+            response = None
+            retry_reason = ""
+            try:
+                response = _get_response(url, impersonate=profile)
+                if _is_amazon_block_page(response.text):
+                    logger.warning(
+                        "Bloqueio de CAPTCHA/Robot Check detectado (perfil %s).",
+                        profile,
+                    )
+                    raise AmazonAccessBlocked(
+                        f"Bloqueio/CAPTCHA detectado na resposta HTTP "
+                        f"{response.status_code}."
+                    )
+                response.raise_for_status()
+                asin = _extract_asin(response.url) or _extract_asin(url)
+                if asin is None:
+                    raise AmazonProductParseError(
+                        "ASIN não encontrado na URL do produto."
+                    )
+                product = _parse_product(response.text, response.url, asin)
+                self._preferred_profile = profile
+                logger.info(
+                    "Produto %s consultado com sucesso usando o perfil %s.",
+                    asin,
+                    profile,
                 )
-            response.raise_for_status()
-            asin = _extract_asin(response.url) or _extract_asin(url)
-            if asin is None:
-                raise AmazonProductParseError("ASIN não encontrado na URL do produto.")
-            return _parse_product(response.text, response.url, asin)
-        except (AmazonAccessBlocked, _AmazonProductTitleMissing) as exc:
-            if attempt == BLOCK_PAGE_RETRIES:
-                logger.error(
-                    "Bloqueio ou título ausente persistiu após %s tentativas (%s).",
+                return product
+            except (AmazonAccessBlocked, _AmazonProductTitleMissing) as exc:
+                if attempt == BLOCK_PAGE_RETRIES:
+                    logger.error(
+                        "Bloqueio ou título ausente persistiu após %s tentativas "
+                        "(%s, perfil %s).",
+                        attempt + 1,
+                        type(exc).__name__,
+                        profile,
+                    )
+                    raise
+                retry_reason = str(exc)
+                logger.warning(
+                    "Resposta bloqueada/incompleta da Amazon; perfil %s falhou "
+                    "na tentativa %s/%s e será tentado outro perfil.",
+                    profile,
                     attempt + 1,
-                    type(exc).__name__,
+                    BLOCK_PAGE_RETRIES,
+                )
+            except AmazonProductParseError as exc:
+                logger.error(
+                    "Não foi possível interpretar o produto em %s (perfil %s): %s",
+                    url,
+                    profile,
+                    exc,
                 )
                 raise
-            retry_reason = str(exc)
-            logger.warning(
-                "Resposta bloqueada/incompleta da Amazon; tentativa %s/%s será "
-                "repetida com outro perfil.",
-                attempt + 1,
-                BLOCK_PAGE_RETRIES,
-            )
-        except AmazonProductParseError as exc:
-            logger.error("Não foi possível interpretar o produto em %s: %s", url, exc)
-            raise
-        except AmazonScrapingError:
-            raise
-        except (requests.exceptions.RequestException, CurlError) as exc:
-            logger.error(
-                "Falha na requisição à Amazon (%s): %s",
-                type(exc).__name__,
-                url,
-            )
-            raise AmazonScrapingError(
-                f"Falha na requisição à Amazon ({type(exc).__name__})."
-            ) from exc
-        finally:
-            if response is not None:
-                response.close()
+            except AmazonScrapingError:
+                raise
+            except (requests.exceptions.RequestException, CurlError) as exc:
+                logger.error(
+                    "Falha na requisição à Amazon (%s, perfil %s): %s",
+                    type(exc).__name__,
+                    profile,
+                    url,
+                )
+                raise AmazonScrapingError(
+                    f"Falha na requisição à Amazon ({type(exc).__name__})."
+                ) from exc
+            finally:
+                if response is not None:
+                    response.close()
 
-        if retry_reason:
-            delay = random.uniform(2, 5)
-            logger.info(
-                "Nova tentativa após resposta incompleta (%s), aguardando %.2f "
-                "segundos.",
-                retry_reason,
-                delay,
-            )
-            time.sleep(delay)
+            if retry_reason:
+                delay = random.uniform(2, 5)
+                logger.info(
+                    "Nova tentativa após resposta incompleta (%s), aguardando %.2f "
+                    "segundos.",
+                    retry_reason,
+                    delay,
+                )
+                time.sleep(delay)
 
-    raise AmazonScrapingError("Não foi possível concluir a consulta à Amazon.")
+        raise AmazonScrapingError("Não foi possível concluir a consulta à Amazon.")
+
+
+_default_client = AmazonClient()
+
+
+def fetch_product(identifier: str) -> Product:
+    return _default_client.fetch_product(identifier)
+
+
+def close_amazon_session() -> None:
+    global _amazon_session, _last_request_started_at
+    with _session_lock:
+        session = _amazon_session
+        _amazon_session = None
+        _last_request_started_at = None
+        _default_client._preferred_profile = None
+        if session is not None:
+            session.close()
