@@ -225,18 +225,24 @@ async def publish_offer(
             except RetryAfter as exc:
                 if attempt == 1:
                     logger.warning(
-                        "Falha ao enviar foto da oferta de ASIN %s (%s); usando texto.",
+                        "Falha ao enviar foto da oferta de ASIN %s usando URL %s "
+                        "(%s: %s); usando texto.",
                         product.asin,
+                        product.image_url,
                         type(exc).__name__,
+                        exc,
                     )
                     is_photo = False
                     break
                 await asyncio.sleep(exc.retry_after + 1)
             except TelegramError as exc:
                 logger.warning(
-                    "Falha ao enviar foto da oferta de ASIN %s (%s); usando texto.",
+                    "Falha ao enviar foto da oferta de ASIN %s usando URL %s "
+                    "(%s: %s); usando texto.",
                     product.asin,
+                    product.image_url,
                     type(exc).__name__,
+                    exc,
                 )
                 is_photo = False
                 break

@@ -262,7 +262,7 @@ class AmazonClientTests(unittest.TestCase):
         self.assertIsNone(product.original_price)
         self.assertIsNone(product.image_url)
 
-    def test_prefers_landing_image_hires_then_largest_dynamic_then_src(self):
+    def test_prefers_landing_image_hires_then_first_dynamic_then_src(self):
         html = """
         <img id="landingImage"
              data-old-hires="https://images.example.test/high.jpg"
@@ -283,22 +283,41 @@ class AmazonClientTests(unittest.TestCase):
         """
         self.assertEqual(
             extract_image_url(html),
-            "https://images.example.test/large.jpg",
+            "https://images.example.test/small.jpg",
         )
 
-    def test_falls_back_to_book_images_and_ignores_placeholder_urls(self):
-        for selector in ("imgBlkFront", "ebooksImgBlkFront"):
-            with self.subTest(selector=selector):
-                html = f"""
-                <img id="landingImage"
-                     src="https://images.example.test/transparent-pixel.gif">
-                <img id="{selector}"
-                     data-old-hires="https://images.example.test/book.jpg">
-                """
-                self.assertEqual(
-                    extract_image_url(html),
-                    "https://images.example.test/book.jpg",
-                )
+    def test_falls_back_to_book_image_dynamic_url_and_ignores_placeholders(self):
+        html = """
+        <img id="landingImage"
+             src="https://images.example.test/transparent-pixel.gif">
+        <img id="imgBlkFront"
+             data-a-dynamic-image='{"https://images.example.test/book-first.jpg":[200,200],
+                                   "https://images.example.test/book-larger.jpg":[1200,1200]}'>
+        """
+        self.assertEqual(
+            extract_image_url(html),
+            "https://images.example.test/book-first.jpg",
+        )
+
+    def test_falls_back_to_ebook_image(self):
+        html = """
+        <img id="ebooksImgBlkFront"
+             src="https://images.example.test/ebook.jpg">
+        """
+        self.assertEqual(
+            extract_image_url(html),
+            "https://images.example.test/ebook.jpg",
+        )
+
+    def test_falls_back_to_alternate_main_image_selector(self):
+        html = """
+        <img id="main-image"
+             src="https://images.example.test/alternate.jpg">
+        """
+        self.assertEqual(
+            extract_image_url(html),
+            "https://images.example.test/alternate.jpg",
+        )
 
     def test_falls_back_to_open_graph_image(self):
         html = """
@@ -323,9 +342,33 @@ class AmazonClientTests(unittest.TestCase):
 
     def test_rejects_non_http_and_transparent_pixel_images(self):
         html = """
-        <img id="landingImage" src="data:image/gif;base64,R0lGODlhAQABAAD/">
+        <img id="landingImage"
+             data-a-dynamic-image='{"data:image/gif;base64,R0lGODlhAQABAAD/":[1,1]}'
+             src="data:image/gif;base64,R0lGODlhAQABAAD/">
         """
         self.assertIsNone(extract_image_url(html))
+
+    def test_ignores_base64_image_and_uses_valid_src(self):
+        html = """
+        <img id="landingImage"
+             data-old-hires="data:image/gif;base64,R0lGODlhAQABAAD/"
+             src="https://images.example.test/product.jpg">
+        """
+        self.assertEqual(
+            extract_image_url(html),
+            "https://images.example.test/product.jpg",
+        )
+
+    def test_invalid_dynamic_image_json_falls_back_to_src(self):
+        html = """
+        <img id="landingImage"
+             data-a-dynamic-image="{invalid json"
+             src="https://images.example.test/product.jpg">
+        """
+        self.assertEqual(
+            extract_image_url(html),
+            "https://images.example.test/product.jpg",
+        )
 
     def test_rejects_urls_outside_amazon_brazil_before_request(self):
         with self.assertRaises(AmazonScrapingError):

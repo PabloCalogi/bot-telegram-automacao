@@ -44,11 +44,13 @@ ORIGINAL_PRICE_SELECTORS = (
     "#corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen",
     "#priceblock_listprice",
 )
-BOOK_IMAGE_SELECTORS = (
+IMAGE_SELECTORS = (
+    "#landingImage",
     "#imgBlkFront",
     "#ebooksImgBlkFront",
+    "#main-image",
+    "#main-image-container img",
 )
-LEGACY_IMAGE_SELECTORS = ("#main-image-container img",)
 IMAGE_DATA_PATTERN = re.compile(
     r'"(?:hiRes|large)"\s*:\s*"(https://[^"]+)"',
     re.IGNORECASE,
@@ -276,20 +278,7 @@ def _dynamic_image_urls(image: Tag) -> list[str]:
     if not isinstance(image_data, dict):
         return []
 
-    resolutions = []
-    for image_url, dimensions in image_data.items():
-        if not isinstance(image_url, str):
-            continue
-        if not isinstance(dimensions, (list, tuple)) or len(dimensions) < 2:
-            resolution = 0
-        else:
-            try:
-                resolution = float(dimensions[0]) * float(dimensions[1])
-            except (OverflowError, TypeError, ValueError):
-                resolution = 0
-        resolutions.append((resolution, image_url))
-    resolutions.sort(key=lambda item: item[0], reverse=True)
-    return [image_url for _, image_url in resolutions]
+    return [image_url for image_url in image_data if isinstance(image_url, str)]
 
 
 def _image_element_candidates(image: Tag) -> list[str | None]:
@@ -316,45 +305,31 @@ def _get_image_url(
     page_url: str,
     page_html: str,
 ) -> str | None:
-    landing_image = soup.select_one("#landingImage")
-    if landing_image is not None:
-        image_url = _first_valid_image_url(
-            _image_element_candidates(landing_image),
-            page_url,
-        )
-        if image_url is not None:
-            return image_url
-
-    for selector in BOOK_IMAGE_SELECTORS:
-        image = soup.select_one(selector)
-        if image is not None:
-            image_url = _first_valid_image_url(
-                _image_element_candidates(image),
-                page_url,
+    for selector in IMAGE_SELECTORS:
+        for element in soup.select(selector):
+            images = (
+                [element]
+                if element.name == "img"
+                else element.select("img") or [element]
             )
-            if image_url is not None:
-                return image_url
-
-    og_image = soup.select_one('meta[property="og:image"]')
-    if og_image is not None:
-        image_url = _validated_image_url(og_image.get("content"), page_url)
-        if image_url is not None:
-            return image_url
+            for image in images:
+                image_url = _first_valid_image_url(
+                    _image_element_candidates(image),
+                    page_url,
+                )
+                if image_url is not None:
+                    return image_url
 
     for match in IMAGE_DATA_PATTERN.finditer(page_html):
         image_url = _validated_image_url(match.group(1), page_url)
         if image_url is not None:
             return image_url
 
-    for selector in LEGACY_IMAGE_SELECTORS:
-        image = soup.select_one(selector)
-        if image is not None:
-            image_url = _first_valid_image_url(
-                _image_element_candidates(image),
-                page_url,
-            )
-            if image_url is not None:
-                return image_url
+    og_image = soup.select_one('meta[property="og:image"]')
+    if og_image is not None:
+        image_url = _validated_image_url(og_image.get("content"), page_url)
+        if image_url is not None:
+            return image_url
 
     logger.warning("Imagem do produto não encontrada ou inválida.")
     return None

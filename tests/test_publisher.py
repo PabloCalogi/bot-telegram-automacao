@@ -383,9 +383,12 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             amazon_associate_tag="exemplo-20",
         )
         bot = self.make_bot()
-        bot.send_photo.side_effect = TelegramError("foto rejeitada")
+        bot.send_photo.side_effect = BadRequest("URL da foto inválida")
 
-        with TemporaryDirectory() as directory:
+        with (
+            TemporaryDirectory() as directory,
+            self.assertLogs("app.publisher", level="WARNING") as logs,
+        ):
             store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
             store.initialize()
             with patch("app.publisher.fetch_product", return_value=product):
@@ -399,6 +402,9 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, ProcessResult.PUBLISHED)
         bot.send_photo.assert_awaited_once()
         bot.send_message.assert_awaited_once()
+        self.assertIn("B000000001", logs.output[0])
+        self.assertIn(product.image_url, logs.output[0])
+        self.assertIn("URL da foto inválida", logs.output[0])
         photo_args = bot.send_photo.await_args.kwargs
         message_args = bot.send_message.await_args.kwargs
         self.assertEqual(photo_args["parse_mode"], "HTML")
