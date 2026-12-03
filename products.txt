@@ -7,7 +7,7 @@
 B0GVT89H5W
 B0D9KL3T8S
 
-# --- TECH, CASA INTELIGENTE & GAMER ---
+# --- TECH, PC & GAMER ---
 B09B8XVSDP # Echo Dot branco
 B0DKLQT9XR # Echo Dot Max grafite
 B082FTRR76 # Smart Lâmpada Wi-Fi Positivo Casa Inteligente 9W
@@ -16,38 +16,57 @@ B0CNHBV6W5 # Power Bank Geonav Compacto 20.000 mAh
 B074L9L5KZ # Mouse sem fio Logitech M170
 B09C1K95LB # Fone Bluetooth QCY T13
 B0GR11L1VP # Fone JBL Tune 730BT preto
+B0GM1LSHQF # Fone JBL Bluetooth Over-Ear
+B0CHJXCJTW # Headset Havit Fuxi-H3 Wireless/Bluetooth
+B07N78G8GB # Headset Havit HV-H2232d
+B0F1C3MRMF # Headset Gamer Redragon H510-LT Preto
 B0C7KBJ6CM # Mouse Redragon Invader Pro M719RGB-PRO
-B09C4T66X3 # Gran Turismo 7 Edição Padrão - PS5
-B0CNWP4C78 # Tekken 8 - PS5
+B08T68T1T6 # Mouse Gamer Redragon Predator M612
+B089B7Z8ZD # Teclado Mecânico Redragon Avenger Rainbow
+B0765KZ264 # Suporte Articulado para Monitor
+B086CB6BXW # Suporte Notebook/MacBook Alumínio Ajustável
+B0BR5B1S3G # Air Cooler Cooler Master Spectrum
+B0D9WH7WVW # Kit Ventoinhas Rise Mode 120mm Preto
+B01B95B7Z6 # Fan/Case Rise Galaxy S-led Branco
+B0D8V3QLDD # Filtro de Linha iCLAMPER
+B0DBTV5QF5 # Cabo Anker Trançado
+B0GMXN4H9M # Cabo/Carregador Trançado compatível com iPhone
 
-# --- CASA & COZINHA (110V/127V ou sem voltagem) ---
-B0DD1KD5JP # Airfryer forno Philips Walita 12 L (110 V)
-B0BYK9KP3W # Airfryer forno Electrolux EAF90 12 L (127 V)
+# --- CASA & UTILIDADES ---
 B09ZKP7HBB # Aspirador portátil Black+Decker APB12000
 B0C3Q7152B # Luminária articulada Luminatti Pixar preta
 B0G16LDLGZ # Espelho orgânico Lopazzi 90 x 40 cm
 B0GMY4QYJY # Kit 2 potes herméticos de 1,5 L
 B0CPTD7WH3 # Organizador de gavetas Acrimet (kit com 10 potes)
 B09XJL4B9H # Kit Potes Herméticos de Plástico Electrolux
+B0G49SWCGT # Guarda-Chuva Automático Reforçado
+B07JN5P9QD # Extensão Tripolar Slim 1m Branca
 B0BSVN58JW # Pilha Alcalina Palito Elgin
+B0778VZYVV # Pilha Alcalina Duracell AA
+B0755PWFSN # Bateria Elgin CR2032
 
 # --- FERRAMENTAS & AUTO ---
 B09TB998J3 # Parafusadeira e furadeira Vonder PFV 120 (12 V)
+B09V1SM8QB # Parafusadeira/Furadeira WAP com Acessórios
 B08N844668 # Shampoo Automotivo Concentrado V-Floc
 B0G5Z3PZPW # Aspirador Automotivo Portátil WAP
 
-# --- ESPORTES & SUPLEMENTOS ---
+# --- SUPLEMENTOS ---
 B07L5WFHXW # Creatina Integralmédica Hardcore 300 g
 B0BL5CSRBM # Creatina Monohidratada 1 kg
 B0DXLH4V8V # Whey Vitafor WPC 900 g morango
-B0DQ5VW5G3 # Bola Puma Cumbre Libertadores Hybrid
-
-# --- CUIDADOS PESSOAIS & BELEZA ---
-B0CTR4FL63 # Protetor Solar Facial Principia PS-01 FPS 60 (40 ml)
-B0DSLQCPMD # Proteína capilar Lola Ela é Carioca 90 ml
-
-# --- MODA & VESTUÁRIO ---
-B0CW246HNL # Kit Reebok Masculino Microfibra Sem Costura (Sortidos)
 
 # --- LIVROS & MANGÁS ---
 8542605071 # Slam Dunk Vol. 1 - Takehiko Inoue
+8542605438 # Slam Dunk Vol. 2 - Takehiko Inoue
+8542605721 # Slam Dunk Vol. 3 - Takehiko Inoue
+8542606256 # Slam Dunk Vol. 4 - Takehiko Inoue
+854260542X # Lobo Solitário Vol. 1
+854260606X # Lobo Solitário Vol. 2
+8542606655 # Lobo Solitário Vol. 3
+8542617096 # Berserk Edição de Luxo Vol. 1
+8542601742 # Berserk Edição de Luxo Vol. 2
+8542601793 # Berserk Edição de Luxo Vol. 3
+6555946288 # Blade - A Lâmina do Imortal (Nova Edição)
+6555946466 # Blade - A Lâmina do Imortal (Nova Edição)
+6555946474 # Blade - A Lâmina do Imortal (Nova Edição)
