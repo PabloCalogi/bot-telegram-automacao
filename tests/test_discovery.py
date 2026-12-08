@@ -11,6 +11,7 @@ from app.amazon.client import (
 )
 from app.amazon.discovery import (
     DISCOVERY_CATEGORY_URLS,
+    DISCOVERY_MAX_ITEMS_PER_CATEGORY,
     discover_products,
     extract_discovered_asins,
 )
@@ -72,12 +73,16 @@ class AmazonDiscoveryTests(unittest.TestCase):
             ["B000000001", "B000000002"],
         )
 
-    def test_default_categories_are_computers_and_books(self):
+    def test_default_categories_include_manga_and_channel_niches(self):
         self.assertEqual(
             DISCOVERY_CATEGORY_URLS,
             (
                 "https://www.amazon.com.br/gp/bestsellers/computers",
-                "https://www.amazon.com.br/gp/bestsellers/books",
+                "https://www.amazon.com.br/gp/bestsellers/books/7842714011",
+                "https://www.amazon.com.br/gp/bestsellers/videogames",
+                "https://www.amazon.com.br/gp/bestsellers/electronics",
+                "https://www.amazon.com.br/gp/bestsellers/kitchen",
+                "https://www.amazon.com.br/gp/bestsellers/automotive",
             ),
         )
         first_page = product_card("B000000030", "80,00")
@@ -92,9 +97,68 @@ class AmazonDiscoveryTests(unittest.TestCase):
         fetch_page.assert_has_calls(
             [
                 call("https://www.amazon.com.br/gp/bestsellers/computers"),
-                call("https://www.amazon.com.br/gp/bestsellers/books"),
+                call("https://www.amazon.com.br/gp/bestsellers/books/7842714011"),
             ]
         )
+
+    def test_caps_approved_asins_per_category_with_configurable_default(self):
+        page = "".join(
+            product_card(f"B0000000{index:02}", "80,00")
+            for index in range(40, 50)
+        )
+        self.assertEqual(DISCOVERY_MAX_ITEMS_PER_CATEGORY, 8)
+
+        with patch(
+            "app.amazon.discovery._fetch_page",
+            return_value=(page, 200),
+        ):
+            default_limited = discover_products(
+                (),
+                max_items=20,
+                category_urls=("category-one",),
+            )
+        with patch(
+            "app.amazon.discovery._fetch_page",
+            return_value=(page, 200),
+        ):
+            custom_limited = discover_products(
+                (),
+                max_items=20,
+                max_items_per_category=3,
+                category_urls=("category-one",),
+            )
+
+        self.assertEqual(len(default_limited), 8)
+        self.assertEqual(len(custom_limited), 3)
+
+    def test_rejects_prohibited_voltage_clothing_and_personal_care_keywords(self):
+        page_html = (
+            product_card("B000000051", "80,00", title="Carregador 110V")
+            + product_card(
+                "B000000052",
+                "80,00",
+                title="Camiseta tamanho M",
+            )
+            + product_card(
+                "B000000053",
+                "80,00",
+                title="SHAMPOO hidratante",
+            )
+        )
+
+        with self.assertLogs("app.amazon.discovery", level="INFO") as logs:
+            products = extract_discovered_asins(page_html)
+
+        self.assertEqual(products, [])
+        self.assertTrue(
+            all(
+                "palavra-chave proibida" in message
+                for message in logs.output
+            )
+        )
+        self.assertTrue(any("110V" in message for message in logs.output))
+        self.assertTrue(any("Camiseta" in message for message in logs.output))
+        self.assertTrue(any("SHAMPOO" in message for message in logs.output))
 
     def test_extracts_prices_from_current_card_html_variations(self):
         page_html = (
@@ -159,6 +223,58 @@ class AmazonDiscoveryTests(unittest.TestCase):
         )
 
         self.assertEqual(extract_discovered_asins(page_html), ["B000000008"])
+
+    def test_rejects_all_configured_title_keywords_case_insensitively(self):
+        forbidden_titles = (
+            "110v",
+            "127V",
+            "220v",
+            "camiseta",
+            "CAMISA",
+            "calça",
+            "bermuda",
+            "vestido",
+            "tênis",
+            "sapato",
+            "chinelo",
+            "meia",
+            "cueca",
+            "calcinha",
+            "sutiã",
+            "tamanho p",
+            "tamanho m",
+            "tamanho g",
+            "tamanho gg",
+            "shampoo",
+            "condicionador",
+            "hidratante",
+            "perfume",
+            "maquiagem",
+            "sérum",
+            "creme facial",
+            "protetor solar",
+            "desodorante",
+        )
+        page_html = "".join(
+            product_card(
+                f"B00000{index:04}",
+                "80,00",
+                title=f"Produto {title}",
+            )
+            for index, title in enumerate(forbidden_titles, start=60)
+        )
+
+        with self.assertLogs("app.amazon.discovery", level="INFO") as logs:
+            products = extract_discovered_asins(page_html)
+
+        self.assertEqual(products, [])
+        self.assertEqual(len(logs.output), len(forbidden_titles))
+        self.assertTrue(
+            all(
+                "palavra-chave proibida no título" in message
+                for message in logs.output
+            )
+        )
 
     def test_rejects_clothing_and_shoe_titles(self):
         page_html = (

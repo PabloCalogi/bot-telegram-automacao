@@ -80,6 +80,9 @@ def main() -> None:
                         discovered = discover_products(
                             settings.product_identifiers,
                             max_items=settings.discovery_max_items,
+                            max_items_per_category=(
+                                settings.discovery_max_items_per_category
+                            ),
                             min_price=settings.discovery_min_price,
                             max_price=settings.discovery_max_price,
                             min_rating=settings.discovery_min_rating,

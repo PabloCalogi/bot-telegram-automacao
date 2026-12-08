@@ -26,13 +26,18 @@ logger = logging.getLogger(__name__)
 
 
 DISCOVERY_MAX_ITEMS = 10
+DISCOVERY_MAX_ITEMS_PER_CATEGORY = 8
 DISCOVERY_MIN_PRICE = Decimal("30.0")
 DISCOVERY_MAX_PRICE = Decimal("200.0")
 DISCOVERY_MIN_RATING = Decimal("4.3")
 DISCOVERY_MIN_REVIEWS = 50
 DISCOVERY_CATEGORY_URLS = (
     "https://www.amazon.com.br/gp/bestsellers/computers",
-    "https://www.amazon.com.br/gp/bestsellers/books",
+    "https://www.amazon.com.br/gp/bestsellers/books/7842714011",
+    "https://www.amazon.com.br/gp/bestsellers/videogames",
+    "https://www.amazon.com.br/gp/bestsellers/electronics",
+    "https://www.amazon.com.br/gp/bestsellers/kitchen",
+    "https://www.amazon.com.br/gp/bestsellers/automotive",
 )
 
 ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$", re.IGNORECASE)
@@ -41,9 +46,17 @@ PRICE_PATTERN = re.compile(r"(?:R\$\s*)?([\d.]*\d,\d{2})", re.IGNORECASE)
 CARD_PRICE_PATTERN = re.compile(r"R\$\s*([\d.]*\d,\d{2})", re.IGNORECASE)
 VOLTAGE_PATTERN = re.compile(r"\b(?:220|127|110)\s*v\b", re.IGNORECASE)
 CLOTHING_PATTERN = re.compile(
-    r"\btamanho\s+(?:p|m|g|gg)\b|"
-    r"\b(?:camisetas?|camisas?|calças?|bermudas?|vestidos?|tênis|"
-    r"sapatos?|chinelos?|sandálias?|botas?|calçados?)\b",
+    r"\btamanho\s+(?:gg|p|m|g)\b|"
+    r"\b(?:camisetas?|camisas?|calças?|bermudas?|vestidos?|tênis|tenis|"
+    r"sapatos?|chinelos?|meias?|cuecas?|calcinhas?|sutiãs?|"
+    r"sandálias?|botas?|calçados?)\b",
+    re.IGNORECASE,
+)
+PERSONAL_CARE_PATTERN = re.compile(
+    r"\b(?:shampoos?|condicionador(?:es)?|hidratantes?|perfumes?|maquiage(?:m|ns)|"
+    r"sérum|séruns?|serum|seruns?|desodorantes?)\b|"
+    r"\bcremes?\s+(?:facial|faciais)\b|"
+    r"\bprotetor(?:es)?\s+solar(?:es)?\b",
     re.IGNORECASE,
 )
 RATING_PATTERN = re.compile(
@@ -204,10 +217,20 @@ def _quality_rejection_reason(
     min_reviews: int,
 ) -> tuple[str, str] | None:
     title = _title_from_card(card)
-    if "bivolt" not in title.casefold() and VOLTAGE_PATTERN.search(title):
-        return "voltagem", "voltagem no título"
-    if CLOTHING_PATTERN.search(title):
-        return "tamanho/vestuário", "tamanho/vestuário no título"
+    for category, pattern in (
+        ("voltagem", VOLTAGE_PATTERN),
+        ("tamanho/vestuário", CLOTHING_PATTERN),
+        ("beleza/cuidados pessoais", PERSONAL_CARE_PATTERN),
+    ):
+        match = pattern.search(title)
+        if match is None:
+            continue
+        if category == "voltagem" and "bivolt" in title.casefold():
+            continue
+        return (
+            category,
+            f"palavra-chave proibida no título: {match.group(0)}",
+        )
 
     rating = _rating_from_card(card)
     if rating is None:
@@ -436,6 +459,7 @@ def discover_products(
     fixed_identifiers: tuple[str, ...] | list[str],
     *,
     max_items: int = DISCOVERY_MAX_ITEMS,
+    max_items_per_category: int = DISCOVERY_MAX_ITEMS_PER_CATEGORY,
     min_price: Decimal = DISCOVERY_MIN_PRICE,
     max_price: Decimal = DISCOVERY_MAX_PRICE,
     min_rating: Decimal = DISCOVERY_MIN_RATING,
@@ -444,6 +468,8 @@ def discover_products(
 ) -> tuple[str, ...]:
     if max_items < 1:
         raise ValueError("max_items deve ser um inteiro positivo.")
+    if max_items_per_category < 1:
+        raise ValueError("max_items_per_category deve ser um inteiro positivo.")
     if (
         not min_price.is_finite()
         or not max_price.is_finite()
@@ -488,6 +514,8 @@ def discover_products(
             )
             stats.approved = 0
             for asin in category_asins:
+                if stats.approved >= max_items_per_category:
+                    break
                 if asin in seen:
                     _record_rejection(
                         stats,

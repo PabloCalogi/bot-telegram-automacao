@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 from app.amazon.discovery import (
     DISCOVERY_MAX_ITEMS,
+    DISCOVERY_MAX_ITEMS_PER_CATEGORY,
     DISCOVERY_MAX_PRICE,
     DISCOVERY_MIN_RATING,
     DISCOVERY_MIN_PRICE,
@@ -44,6 +45,7 @@ class Settings:
     telegram_admin_chat_id: str = ""
     enable_auto_discovery: bool = False
     discovery_max_items: int = DISCOVERY_MAX_ITEMS
+    discovery_max_items_per_category: int = DISCOVERY_MAX_ITEMS_PER_CATEGORY
     discovery_min_price: Decimal = DISCOVERY_MIN_PRICE
     discovery_max_price: Decimal = DISCOVERY_MAX_PRICE
     discovery_min_rating: Decimal = DISCOVERY_MIN_RATING
@@ -120,6 +122,22 @@ class Settings:
             raise ValueError("DISCOVERY_MAX_ITEMS deve ser um inteiro positivo.")
 
         try:
+            discovery_max_items_per_category = int(
+                os.getenv(
+                    "DISCOVERY_MAX_ITEMS_PER_CATEGORY",
+                    str(DISCOVERY_MAX_ITEMS_PER_CATEGORY),
+                ).strip()
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "DISCOVERY_MAX_ITEMS_PER_CATEGORY deve ser um inteiro positivo."
+            ) from exc
+        if discovery_max_items_per_category < 1:
+            raise ValueError(
+                "DISCOVERY_MAX_ITEMS_PER_CATEGORY deve ser um inteiro positivo."
+            )
+
+        try:
             discovery_min_price = Decimal(
                 os.getenv("DISCOVERY_MIN_PRICE", str(DISCOVERY_MIN_PRICE)).strip()
             )
@@ -194,6 +212,7 @@ class Settings:
             telegram_admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip(),
             enable_auto_discovery=enable_auto_discovery,
             discovery_max_items=discovery_max_items,
+            discovery_max_items_per_category=discovery_max_items_per_category,
             discovery_min_price=discovery_min_price,
             discovery_max_price=discovery_max_price,
             discovery_min_rating=discovery_min_rating,

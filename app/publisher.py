@@ -1,9 +1,11 @@
 import asyncio
 import html
 import logging
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from urllib.parse import urlencode
@@ -22,6 +24,9 @@ from app.deals import DiscountAnalysis, analyze_discount
 from app.storage import SQLiteOfferStore
 
 
+# Opt in to PTB's timedelta-based RetryAfter API.
+os.environ.setdefault("PTB_TIMEDELTA", "true")
+
 logger = logging.getLogger(__name__)
 REQUEST_DELAY_SECONDS = 1
 PUBLISH_DELAY_SECONDS = 3.0
@@ -29,6 +34,13 @@ MAX_CONSECUTIVE_AMAZON_BLOCKS = 3
 TELEGRAM_CAPTION_LIMIT = 1024
 MAX_OFFER_TITLE_LENGTH = 120
 ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$", re.IGNORECASE)
+
+
+def _retry_after_seconds(exc: RetryAfter) -> float:
+    retry_after = exc.retry_after
+    if isinstance(retry_after, timedelta):
+        return retry_after.total_seconds()
+    return float(retry_after)
 
 
 @dataclass
@@ -233,7 +245,7 @@ async def send_vip_alert_if_needed(
             )
             return
         except RetryAfter as exc:
-            await asyncio.sleep(exc.retry_after + 1)
+            await asyncio.sleep(_retry_after_seconds(exc) + 1)
         except TelegramError as exc:
             logger.warning(
                 "Não foi possível enviar o alerta VIP privado do ASIN %s (%s).",
@@ -278,7 +290,7 @@ async def publish_offer(
                     )
                     is_photo = False
                     break
-                await asyncio.sleep(exc.retry_after + 1)
+                await asyncio.sleep(_retry_after_seconds(exc) + 1)
             except TelegramError as exc:
                 logger.warning(
                     "Falha ao enviar foto da oferta de ASIN %s usando URL %s "
@@ -311,7 +323,7 @@ async def publish_offer(
         try:
             published_message = await send_formatted_message()
         except RetryAfter as exc:
-            await asyncio.sleep(exc.retry_after + 1)
+            await asyncio.sleep(_retry_after_seconds(exc) + 1)
             try:
                 published_message = await send_formatted_message()
             except BadRequest as exc:
@@ -371,7 +383,7 @@ async def update_offer_message(
                 )
             return _OfferEditResult.EDITED
         except RetryAfter as exc:
-            await asyncio.sleep(exc.retry_after + 1)
+            await asyncio.sleep(_retry_after_seconds(exc) + 1)
         except BadRequest as exc:
             error_message = str(exc).casefold()
             if "message is not modified" in error_message:
@@ -408,7 +420,7 @@ async def delete_offer_message(
             )
             return
         except RetryAfter as exc:
-            await asyncio.sleep(exc.retry_after + 1)
+            await asyncio.sleep(_retry_after_seconds(exc) + 1)
         except BadRequest as exc:
             logger.info(
                 "Mensagem %s não pôde ser excluída (%s); removendo o registro local.",

@@ -784,6 +784,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         discover_mock.assert_called_once_with(
             ("B000000001",),
             max_items=10,
+            max_items_per_category=8,
             min_price=Decimal("30.0"),
             max_price=Decimal("200.0"),
             min_rating=Decimal("4.3"),
@@ -823,6 +824,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         discover_mock.assert_called_once_with(
             ("B000000001",),
             max_items=10,
+            max_items_per_category=8,
             min_price=Decimal("30.0"),
             max_price=Decimal("200.0"),
             min_rating=Decimal("4.3"),
