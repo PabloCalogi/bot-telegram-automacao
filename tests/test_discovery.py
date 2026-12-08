@@ -49,6 +49,10 @@ def product_card(
 
 
 class AmazonDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        close_amazon_session()
+        self.addCleanup(close_amazon_session)
+
     def test_extracts_unique_asins_and_filters_listing_price(self):
         page_html = (
             "<html><body>"
@@ -250,7 +254,13 @@ class AmazonDiscoveryTests(unittest.TestCase):
             patch("app.amazon.client.REQUEST_DELAY_RANGE_SECONDS", (0, 0)),
         ):
             session = session_class.return_value
-            session.get.side_effect = [first_response, second_response]
+            warmup_response = requests.Response()
+            warmup_response.status_code = 200
+            session.get.side_effect = [
+                warmup_response,
+                first_response,
+                second_response,
+            ]
 
             products = discover_products(
                 (),
@@ -264,7 +274,15 @@ class AmazonDiscoveryTests(unittest.TestCase):
                 "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
             }
         )
-        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(
+            session.get.call_args_list[0].kwargs["impersonate"],
+            "chrome152",
+        )
+        self.assertEqual(
+            session.get.call_args_list[0].args[0],
+            "https://www.amazon.com.br/",
+        )
         session.close.assert_called_once()
 
     def test_continues_to_next_category_after_blocked_category(self):
@@ -303,7 +321,10 @@ class AmazonDiscoveryTests(unittest.TestCase):
             patch("app.amazon.client.time.sleep") as sleep,
         ):
             session = session_class.return_value
+            warmup_response = requests.Response()
+            warmup_response.status_code = 200
             session.get.side_effect = [
+                warmup_response,
                 requests.exceptions.RequestException("temporary network error"),
                 response,
             ]
@@ -315,7 +336,7 @@ class AmazonDiscoveryTests(unittest.TestCase):
             close_amazon_session()
 
         self.assertEqual(products, ("B000000025",))
-        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(session.get.call_count, 3)
         sleep.assert_called_once_with(2)
         session_class.assert_called_once()
 

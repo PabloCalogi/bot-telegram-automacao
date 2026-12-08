@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 REQUEST_TIMEOUT_SECONDS = 15
+WARMUP_TIMEOUT_SECONDS = 5
 REQUEST_RETRIES = 2
 REQUEST_RETRY_DELAY_SECONDS = 2
 BLOCK_PAGE_RETRIES = 2
@@ -67,6 +68,7 @@ PLACEHOLDER_IMAGE_MARKERS = (
 
 
 _amazon_session: requests.Session | None = None
+_amazon_session_warmed_up = False
 _last_request_started_at: float | None = None
 _session_lock = threading.RLock()
 
@@ -94,7 +96,9 @@ def _is_amazon_block_page(page_html: str) -> bool:
         for marker in (
             "validatecaptcha",
             "robot check",
+            "digite os caracteres que você vê abaixo",
             "digite os caracteres",
+            "api-services-support@amazon.com",
             "captcha",
         )
     )
@@ -130,6 +134,17 @@ def _get_session() -> requests.Session:
         if _amazon_session is None:
             _amazon_session = requests.Session(headers=DEFAULT_HEADERS)
         return _amazon_session
+
+
+def _reset_amazon_session() -> None:
+    global _amazon_session, _amazon_session_warmed_up, _last_request_started_at
+    with _session_lock:
+        session = _amazon_session
+        _amazon_session = None
+        _amazon_session_warmed_up = False
+        _last_request_started_at = None
+        if session is not None:
+            session.close()
 
 
 def _session_get(
@@ -201,8 +216,21 @@ def _get_response(
                 current_url,
             )
             response.close()
+            if response.status_code == 503:
+                _reset_amazon_session()
             raise AmazonAccessBlocked(
                 f"A Amazon respondeu HTTP {response.status_code}; consulta interrompida."
+            )
+
+        if response.status_code == 200 and _is_amazon_block_page(response.text):
+            logger.warning(
+                "HTTP 200 - CAPTCHA detectado (perfil %s).",
+                impersonate,
+            )
+            response.close()
+            _reset_amazon_session()
+            raise AmazonAccessBlocked(
+                "HTTP 200 - CAPTCHA: bloqueio de CAPTCHA detectado."
             )
 
         if response.status_code not in REDIRECT_STATUS_CODES:
@@ -400,6 +428,38 @@ class AmazonClient:
     def __init__(self) -> None:
         self._preferred_profile: str | None = None
 
+    def _warmup_session(self, profile: str | None = None) -> None:
+        global _amazon_session_warmed_up
+        active_profile = profile or self._preferred_profile or BLOCK_PAGE_RETRY_PROFILES[0]
+        with _session_lock:
+            if _amazon_session_warmed_up:
+                return
+
+            session = _get_session()
+            _amazon_session_warmed_up = True
+            response = None
+            try:
+                response = session.get(
+                    "https://www.amazon.com.br/",
+                    impersonate=active_profile,
+                    timeout=WARMUP_TIMEOUT_SECONDS,
+                    allow_redirects=True,
+                )
+                if response.status_code >= 400:
+                    logger.debug(
+                        "Warm-up da sessão Amazon recebeu HTTP %s (perfil %s).",
+                        response.status_code,
+                        active_profile,
+                    )
+            except (requests.exceptions.RequestException, CurlError) as exc:
+                logger.debug(
+                    "Warm-up da sessão Amazon falhou (%s); seguindo com a consulta.",
+                    type(exc).__name__,
+                )
+            finally:
+                if response is not None:
+                    response.close()
+
     def fetch_product(self, identifier: str) -> Product:
         """Fetch a product, preferring the last profile that returned valid data."""
         url = _normalize_identifier(identifier)
@@ -414,16 +474,21 @@ class AmazonClient:
             profile = profiles[attempt % len(profiles)]
             response = None
             retry_reason = ""
+            reset_session = False
             try:
+                self._warmup_session(profile)
                 response = _get_response(url, impersonate=profile)
                 if _is_amazon_block_page(response.text):
                     logger.warning(
-                        "Bloqueio de CAPTCHA/Robot Check detectado (perfil %s).",
+                        "Bloqueio de CAPTCHA/Robot Check detectado em HTTP %s "
+                        "(perfil %s).",
+                        response.status_code,
                         profile,
                     )
+                    _reset_amazon_session()
                     raise AmazonAccessBlocked(
-                        f"Bloqueio/CAPTCHA detectado na resposta HTTP "
-                        f"{response.status_code}."
+                        f"HTTP {response.status_code} - CAPTCHA: "
+                        "bloqueio de CAPTCHA detectado."
                     )
                 response.raise_for_status()
                 asin = _extract_asin(response.url) or _extract_asin(url)
@@ -440,7 +505,22 @@ class AmazonClient:
                 )
                 return product
             except (AmazonAccessBlocked, _AmazonProductTitleMissing) as exc:
+                reset_session = isinstance(exc, AmazonAccessBlocked) and (
+                    "HTTP 503" in str(exc) or "HTTP 200 - CAPTCHA" in str(exc)
+                )
                 if attempt == BLOCK_PAGE_RETRIES:
+                    if isinstance(exc, _AmazonProductTitleMissing):
+                        parse_error = AmazonProductParseError(
+                            f"HTTP 200 - Parse: {exc}"
+                        )
+                        logger.error(
+                            "Não foi possível interpretar o produto em %s "
+                            "(perfil %s): %s",
+                            url,
+                            profile,
+                            parse_error,
+                        )
+                        raise parse_error from exc
                     logger.error(
                         "Bloqueio ou título ausente persistiu após %s tentativas "
                         "(%s, perfil %s).",
@@ -458,13 +538,17 @@ class AmazonClient:
                     BLOCK_PAGE_RETRIES,
                 )
             except AmazonProductParseError as exc:
+                parse_error = AmazonProductParseError(
+                    f"HTTP {response.status_code if response is not None else 200} "
+                    f"- Parse: {exc}"
+                )
                 logger.error(
                     "Não foi possível interpretar o produto em %s (perfil %s): %s",
                     url,
                     profile,
-                    exc,
+                    parse_error,
                 )
-                raise
+                raise parse_error from exc
             except AmazonScrapingError:
                 raise
             except (requests.exceptions.RequestException, CurlError) as exc:
@@ -482,7 +566,11 @@ class AmazonClient:
                     response.close()
 
             if retry_reason:
-                delay = random.uniform(2, 5)
+                delay = (
+                    random.uniform(*REQUEST_DELAY_RANGE_SECONDS)
+                    if reset_session
+                    else random.uniform(2, 5)
+                )
                 logger.info(
                     "Nova tentativa após resposta incompleta (%s), aguardando %.2f "
                     "segundos.",
@@ -502,11 +590,6 @@ def fetch_product(identifier: str) -> Product:
 
 
 def close_amazon_session() -> None:
-    global _amazon_session, _last_request_started_at
     with _session_lock:
-        session = _amazon_session
-        _amazon_session = None
-        _last_request_started_at = None
+        _reset_amazon_session()
         _default_client._preferred_profile = None
-        if session is not None:
-            session.close()

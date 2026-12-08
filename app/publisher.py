@@ -42,15 +42,23 @@ class ExecutionSummary:
 
     def record_error(self, error: Exception) -> None:
         message = " ".join(str(error).split())
-        status_match = re.search(r"\bHTTP\s+(\d{3})\b", message, re.IGNORECASE)
-        if status_match:
+        normalized_message = message.casefold()
+        if re.search(r"\bHTTP\s+200\s*-\s*CAPTCHA\b", message, re.IGNORECASE):
+            reason = "HTTP 200 - CAPTCHA"
+        elif re.search(r"\bHTTP\s+200\s*-\s*PARSE\b", message, re.IGNORECASE):
+            reason = "HTTP 200 - Parse"
+        elif status_match := re.search(
+            r"\bHTTP\s+(\d{3})\b",
+            message,
+            re.IGNORECASE,
+        ):
             reason = f"HTTP {status_match.group(1)}"
         elif any(
             marker in message.casefold()
             for marker in ("captcha", "bloqueio", "bloqueada", "bloqueado")
         ):
             reason = "Captcha/Bloqueio"
-        elif "timeout" in message.casefold() or "timed out" in message.casefold():
+        elif "timeout" in normalized_message or "timed out" in normalized_message:
             reason = "Timeout"
         else:
             reason = type(error).__name__

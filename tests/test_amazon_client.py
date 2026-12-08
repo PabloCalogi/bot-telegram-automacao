@@ -1,9 +1,10 @@
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
 
+from app.publisher import ExecutionSummary
 from app.amazon.client import (
     AmazonAccessBlocked,
     AmazonClient,
@@ -49,14 +50,130 @@ class AmazonClientTests(unittest.TestCase):
         self.session_patcher = patch("app.amazon.client.requests.Session")
         self.session_class = self.session_patcher.start()
         self.session = self.session_class.return_value
+        self.warmup_patcher = patch("app.amazon.client.AmazonClient._warmup_session")
+        self.warmup_patcher.start()
         self.delay_patcher = patch(
             "app.amazon.client.REQUEST_DELAY_RANGE_SECONDS",
             (0, 0),
         )
         self.delay_patcher.start()
         self.addCleanup(self.session_patcher.stop)
+        self.addCleanup(self.warmup_patcher.stop)
         self.addCleanup(self.delay_patcher.stop)
         self.addCleanup(close_amazon_session)
+
+    def test_warms_up_once_per_session_before_product_requests(self):
+        self.warmup_patcher.stop()
+        self.session.get.side_effect = [
+            make_response(200),
+            make_response(200, PRODUCT_HTML),
+            make_response(200, PRODUCT_HTML),
+        ]
+        client = AmazonClient()
+
+        client.fetch_product("B000000001")
+        client.fetch_product("B000000001")
+
+        self.assertEqual(self.session.get.call_count, 3)
+        warmup = self.session.get.call_args_list[0]
+        self.assertEqual(warmup.args[0], "https://www.amazon.com.br/")
+        self.assertEqual(warmup.kwargs["impersonate"], "chrome152")
+        self.assertEqual(warmup.kwargs["timeout"], 5)
+        self.assertTrue(warmup.kwargs["allow_redirects"])
+
+    def test_warmup_network_failure_is_ignored_for_the_session(self):
+        self.warmup_patcher.stop()
+        self.session.get.side_effect = [
+            requests.exceptions.RequestException("warmup network failure"),
+            make_response(200, PRODUCT_HTML),
+            make_response(200, PRODUCT_HTML),
+        ]
+        client = AmazonClient()
+
+        with self.assertLogs("app.amazon.client", level="DEBUG"):
+            client.fetch_product("B000000001")
+            client.fetch_product("B000000001")
+
+        self.assertEqual(self.session.get.call_count, 3)
+        self.assertEqual(
+            self.session.get.call_args_list[0].args[0],
+            "https://www.amazon.com.br/",
+        )
+
+    def test_recreates_session_and_jitters_after_503_and_captcha(self):
+        self.warmup_patcher.stop()
+        for blocked_response in (
+            make_response(503),
+            make_response(200, '<html>validateCaptcha</html>'),
+        ):
+            with self.subTest(status_code=blocked_response.status_code):
+                close_amazon_session()
+                first_session = MagicMock()
+                second_session = MagicMock()
+                self.session_class.side_effect = (first_session, second_session)
+                first_session.get.side_effect = [
+                    make_response(200),
+                    blocked_response,
+                ]
+                second_session.get.side_effect = [
+                    make_response(200),
+                    make_response(200, PRODUCT_HTML),
+                ]
+                with (
+                    patch(
+                        "app.amazon.client.REQUEST_DELAY_RANGE_SECONDS",
+                        (1.5, 3.5),
+                    ),
+                    patch("app.amazon.client.random.uniform", return_value=2.5) as jitter,
+                    patch("app.amazon.client.time.sleep") as sleep,
+                ):
+                    product = AmazonClient().fetch_product("B000000001")
+
+                self.assertEqual(product.title, "Produto de teste")
+                first_session.close.assert_called_once()
+                self.assertEqual(first_session.get.call_count, 2)
+                self.assertEqual(second_session.get.call_count, 2)
+                self.assertEqual(
+                    second_session.get.call_args_list[0].kwargs["impersonate"],
+                    "chrome151",
+                )
+                jitter.assert_called_once_with(1.5, 3.5)
+                sleep.assert_called_once_with(2.5)
+                self.session_class.side_effect = None
+
+    def test_http_200_captcha_and_parse_errors_are_distinguished(self):
+        summary = ExecutionSummary()
+
+        self.session.get.return_value = make_response(
+            200,
+            '<html>api-services-support@amazon.com</html>',
+        )
+        with self.assertLogs("app.amazon.client", level="WARNING") as captcha_logs:
+            with self.assertRaisesRegex(
+                AmazonAccessBlocked,
+                "HTTP 200 - CAPTCHA",
+            ) as captcha_error:
+                AmazonClient().fetch_product("B000000001")
+        summary.record_error(captcha_error.exception)
+        self.assertTrue(any("HTTP 200 - CAPTCHA" in line for line in captcha_logs.output))
+
+        close_amazon_session()
+        self.session.get.return_value = make_response(
+            200,
+            '<span id="productTitle">Produto sem preço</span>',
+        )
+        with self.assertLogs("app.amazon.client", level="ERROR") as parse_logs:
+            with self.assertRaisesRegex(
+                AmazonProductParseError,
+                "HTTP 200 - Parse",
+            ) as parse_error:
+                AmazonClient().fetch_product("B000000001")
+        summary.record_error(parse_error.exception)
+        self.assertTrue(any("HTTP 200 - Parse" in line for line in parse_logs.output))
+        self.assertEqual(
+            summary.error_reasons,
+            {"HTTP 200 - CAPTCHA": 1, "HTTP 200 - Parse": 1},
+        )
 
     def test_fetch_product_extracts_fields_with_chrome_impersonation(self):
         self.session.get.return_value = make_response(200, PRODUCT_HTML)
@@ -207,7 +324,8 @@ class AmazonClientTests(unittest.TestCase):
         incomplete_pages = (
             '<html><title>validateCaptcha</title></html>',
             '<html><title>Robot Check</title></html>',
-            '<html><body>Digite os caracteres</body></html>',
+            '<html><body>Digite os caracteres que você vê abaixo</body></html>',
+            '<html><body>api-services-support@amazon.com</body></html>',
             "<html><body>Resposta sem título de produto</body></html>",
         )
         for incomplete_page in incomplete_pages:
@@ -218,12 +336,20 @@ class AmazonClientTests(unittest.TestCase):
                     make_response(200, incomplete_page),
                     make_response(200, PRODUCT_HTML),
                 ]
+                is_title_missing = "Resposta sem título" in incomplete_page
+                expected_delay_range = (
+                    (2, 5) if is_title_missing else (1.5, 3.5)
+                )
                 with (
                     patch("app.amazon.client.time.sleep") as sleep,
                     patch(
                         "app.amazon.client.random.uniform",
                         return_value=2.5,
                     ) as jitter,
+                    patch(
+                        "app.amazon.client.REQUEST_DELAY_RANGE_SECONDS",
+                        (0, 0) if is_title_missing else (1.5, 3.5),
+                    ),
                 ):
                     product = fetch_product("B000000001")
 
@@ -236,7 +362,8 @@ class AmazonClientTests(unittest.TestCase):
                     ],
                     ["chrome152", "chrome151"],
                 )
-                jitter.assert_called_once_with(2, 5)
+                expected_calls = [call(*expected_delay_range)]
+                jitter.assert_has_calls(expected_calls)
                 sleep.assert_called_once_with(2.5)
 
     def test_prefers_profile_that_succeeded_for_the_next_product(self):
@@ -280,7 +407,7 @@ class AmazonClientTests(unittest.TestCase):
             with self.assertRaisesRegex(AmazonAccessBlocked, "CAPTCHA"):
                 fetch_product("B000000001")
 
-        self.assertIn("Bloqueio de CAPTCHA/Robot Check detectado", logs.output[0])
+        self.assertIn("HTTP 200 - CAPTCHA", logs.output[0])
         self.assertEqual(self.session.get.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 

@@ -1,5 +1,7 @@
 import logging
+import random
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -10,8 +12,13 @@ from curl_cffi import CurlError, requests
 from app.amazon.client import (
     AmazonAccessBlocked,
     AmazonScrapingError,
+    BLOCK_PAGE_RETRIES,
+    BLOCK_PAGE_RETRY_PROFILES,
+    REQUEST_DELAY_RANGE_SECONDS,
+    _default_client,
     _get_response,
     _is_amazon_block_page,
+    _reset_amazon_session,
 )
 
 
@@ -318,31 +325,69 @@ def extract_discovered_asins(
 
 
 def _fetch_page(url: str) -> tuple[str, int]:
-    response = None
-    try:
-        response = _get_response(url)
-        if _is_amazon_block_page(response.text):
-            raise AmazonAccessBlocked(
-                f"Bloqueio/CAPTCHA detectado na resposta HTTP "
-                f"{response.status_code}."
-            )
-        response.raise_for_status()
-        return response.text, response.status_code
-    except AmazonScrapingError:
-        raise
-    except (requests.exceptions.RequestException, CurlError) as exc:
-        status = (
-            f" HTTP {response.status_code}"
-            if response is not None and response.status_code >= 400
-            else ""
+    profiles = BLOCK_PAGE_RETRY_PROFILES
+    if _default_client._preferred_profile in profiles:
+        profiles = (
+            _default_client._preferred_profile,
+            *(
+                profile
+                for profile in profiles
+                if profile != _default_client._preferred_profile
+            ),
         )
-        raise AmazonScrapingError(
-            f"Falha ao consultar página de descoberta{status} "
-            f"({type(exc).__name__})."
-        ) from exc
-    finally:
-        if response is not None:
-            response.close()
+
+    for attempt in range(BLOCK_PAGE_RETRIES + 1):
+        profile = profiles[attempt % len(profiles)]
+        response = None
+        try:
+            _default_client._warmup_session(profile)
+            response = _get_response(url, impersonate=profile)
+            if _is_amazon_block_page(response.text):
+                status_code = response.status_code
+                logger.warning(
+                    "Bloqueio de CAPTCHA detectado em HTTP %s (perfil %s).",
+                    status_code,
+                    profile,
+                )
+                response.close()
+                response = None
+                _reset_amazon_session()
+                raise AmazonAccessBlocked(
+                    f"HTTP {status_code} "
+                    "- CAPTCHA: bloqueio de CAPTCHA detectado."
+                )
+            response.raise_for_status()
+            _default_client._preferred_profile = profile
+            return response.text, response.status_code
+        except AmazonAccessBlocked as exc:
+            if attempt == BLOCK_PAGE_RETRIES:
+                raise
+            logger.warning(
+                "Página de descoberta bloqueada (%s, perfil %s); "
+                "tentando outro perfil.",
+                exc,
+                profile,
+            )
+        except AmazonScrapingError:
+            raise
+        except (requests.exceptions.RequestException, CurlError) as exc:
+            status = (
+                f" HTTP {response.status_code}"
+                if response is not None and response.status_code >= 400
+                else ""
+            )
+            raise AmazonScrapingError(
+                f"Falha ao consultar página de descoberta{status} "
+                f"({type(exc).__name__})."
+            ) from exc
+        finally:
+            if response is not None:
+                response.close()
+
+        delay = random.uniform(*REQUEST_DELAY_RANGE_SECONDS)
+        time.sleep(delay)
+
+    raise AmazonScrapingError("Não foi possível concluir a consulta de descoberta.")
 
 
 def _log_category_summary(
