@@ -263,6 +263,88 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             "https://www.amazon.com.br/dp/B000000001?tag=exemplo-20",
         )
 
+    async def test_photo_caption_truncates_long_title_within_telegram_limit(self):
+        product = Product(
+            asin="B086CB6BXW",
+            title="Oferta & <especial> " * 500,
+            original_price=Decimal("100"),
+            current_price=Decimal("80"),
+            image_url="https://images.example.test/product.jpg",
+            source_url="https://www.amazon.com.br/dp/B086CB6BXW",
+        )
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            amazon_associate_tag="exemplo-20",
+        )
+        bot = self.make_bot()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            with patch("app.publisher.fetch_product", return_value=product):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+        self.assertIs(result, ProcessResult.PUBLISHED)
+        caption = bot.send_photo.await_args.kwargs["caption"]
+        self.assertLessEqual(len(caption), 1024)
+        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
+        self.assertRegex(caption, r"📦 <b>.*\.\.\.</b>")
+        self.assertIn("&amp;", caption)
+        self.assertIn("&lt;especial&gt;", caption)
+
+    async def test_falls_back_to_plain_text_when_formatted_message_is_rejected(self):
+        product = Product(
+            asin="B086CB6BXW",
+            title="Produto & <especial>",
+            original_price=Decimal("100"),
+            current_price=Decimal("80"),
+            image_url="https://images.example.test/rejected.jpg",
+            source_url="https://www.amazon.com.br/dp/B086CB6BXW",
+        )
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            amazon_associate_tag="exemplo-20",
+        )
+        bot = self.make_bot()
+        bot.send_photo.side_effect = BadRequest("URL da foto inválida")
+        bot.send_message.side_effect = [
+            BadRequest("can't parse entities"),
+            SimpleNamespace(message_id=101),
+        ]
+
+        with (
+            TemporaryDirectory() as directory,
+            self.assertLogs("app.publisher", level="WARNING") as logs,
+        ):
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            with patch("app.publisher.fetch_product", return_value=product):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+        self.assertIs(result, ProcessResult.PUBLISHED)
+        self.assertEqual(bot.send_message.await_count, 2)
+        formatted_args, plain_args = [
+            await_args.kwargs for await_args in bot.send_message.await_args_list
+        ]
+        self.assertEqual(formatted_args["parse_mode"], "HTML")
+        self.assertIsNone(plain_args["parse_mode"])
+        self.assertIn("Produto & <especial>", plain_args["text"])
+        self.assertNotIn("<b>", plain_args["text"])
+        self.assertNotIn("</b>", plain_args["text"])
+        self.assertIn("can't parse entities", logs.output[-1])
+
     async def test_retries_photo_after_retry_after(self):
         product = make_product("https://images.example.test/product.jpg")
         settings = Settings(
@@ -468,6 +550,35 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             {"AmazonScrapingError: consulta falhou": 1},
         )
         self.assertEqual(process_mock.await_count, 5)
+        store_class.return_value.initialize.assert_called_once()
+
+    async def test_monitor_logs_full_telegram_error_details(self):
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            amazon_associate_tag="exemplo-20",
+            product_identifiers=("B086CB6BXW",),
+        )
+        with (
+            patch("app.publisher.Bot") as bot_class,
+            patch("app.publisher.SQLiteOfferStore") as store_class,
+            patch(
+                "app.publisher.process_product",
+                new_callable=AsyncMock,
+                side_effect=TelegramError("parse entities failed"),
+            ),
+            self.assertLogs("app.publisher", level="ERROR") as logs,
+        ):
+            bot = bot_class.return_value
+            bot.__aenter__ = AsyncMock(return_value=bot)
+            bot.__aexit__ = AsyncMock(return_value=False)
+            await monitor_offers(settings, run_once=True)
+
+        self.assertIn(
+            "Erro do Telegram ao processar B086CB6BXW "
+            "(TelegramError: parse entities failed)",
+            logs.output[0],
+        )
         store_class.return_value.initialize.assert_called_once()
 
     async def test_monitor_processes_discovered_ids_after_fixed_and_deduplicates(self):
@@ -1170,7 +1281,10 @@ class PublisherFormattingTests(unittest.TestCase):
 
         message = format_offer_message(product, analysis)
 
-        self.assertIn("Produto &lt;especial&gt; &amp; único", message)
+        self.assertIn(
+            "📦 <b>Produto &lt;especial&gt; &amp; único</b>",
+            message,
+        )
         self.assertNotIn("https://", message)
 
     def test_truncates_long_titles_and_formats_large_savings_in_brl(self):

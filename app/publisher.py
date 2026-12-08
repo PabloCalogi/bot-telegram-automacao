@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 REQUEST_DELAY_SECONDS = 1
 PUBLISH_DELAY_SECONDS = 3.0
 MAX_CONSECUTIVE_AMAZON_BLOCKS = 3
+TELEGRAM_CAPTION_LIMIT = 1024
+MAX_OFFER_TITLE_LENGTH = 120
 ASIN_PATTERN = re.compile(r"^[A-Z0-9]{10}$", re.IGNORECASE)
 
 
@@ -90,6 +92,22 @@ def _format_brl(value: Decimal) -> str:
     return formatted.replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def _truncate_title(title: str, max_length: int) -> str:
+    if len(title) <= max_length:
+        return title
+    if max_length <= 3:
+        return "." * max_length
+    return title[: max_length - 3] + "..."
+
+
+def _plain_text_from_html(message: str) -> str:
+    return html.unescape(re.sub(r"<[^>]*>", "", message))
+
+
+def _telegram_text_length(text: str) -> int:
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def format_offer_message(
     product: Product,
     analysis: DiscountAnalysis,
@@ -104,26 +122,38 @@ def format_offer_message(
         raise ValueError("Não é possível formatar um produto não aprovado como oferta.")
 
     title = " ".join(product.title.split())
-    if len(title) > 120:
-        title = title[:117] + "..."
     discount = analysis.discount_percent.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     saved_amount = product.original_price - product.current_price
 
-    lines = [
-        "🔥 <b>OFERTA NO CLUBE DO MAGO</b>",
-        "",
-        f"📦 <b>{html.escape(title)}</b>",
-        "",
-        f"❌ De: <s>R$ {_format_brl(product.original_price)}</s>",
-        f"✅ <b>Por: R$ {_format_brl(product.current_price)}</b>",
-        f"📉 <b>{discount}% OFF</b> "
-        f"(Economize R$ {_format_brl(saved_amount)})",
-        "",
-        "⚡ <i>Preço e estoque sujeitos a alteração pela Amazon.</i>",
-    ]
-    if is_lowest_price:
-        lines[0:0] = ["🚨 <b>MENOR PREÇO REGISTRADO</b>", ""]
-    return "\n".join(lines)
+    def build_message(escaped_title: str) -> str:
+        lines = [
+            "🔥 <b>OFERTA NO CLUBE DO MAGO</b>",
+            "",
+            f"📦 <b>{escaped_title}</b>",
+            "",
+            f"❌ De: <s>R$ {_format_brl(product.original_price)}</s>",
+            f"✅ <b>Por: R$ {_format_brl(product.current_price)}</b>",
+            f"📉 <b>{discount}% OFF</b> "
+            f"(Economize R$ {_format_brl(saved_amount)})",
+            "",
+            "⚡ <i>Preço e estoque sujeitos a alteração pela Amazon.</i>",
+        ]
+        if is_lowest_price:
+            lines[0:0] = ["🚨 <b>MENOR PREÇO REGISTRADO</b>", ""]
+        return "\n".join(lines)
+
+    fixed_length = _telegram_text_length(build_message(""))
+    if fixed_length > TELEGRAM_CAPTION_LIMIT:
+        raise ValueError("O conteúdo da oferta excede o limite de legenda do Telegram.")
+    available_title_length = min(
+        MAX_OFFER_TITLE_LENGTH,
+        (TELEGRAM_CAPTION_LIMIT - fixed_length) // 5,
+    )
+    title = _truncate_title(title, available_title_length)
+    message = build_message(html.escape(title, quote=False))
+    if _telegram_text_length(message) > TELEGRAM_CAPTION_LIMIT:
+        raise ValueError("A legenda da oferta excede o limite do Telegram.")
+    return message
 
 
 def format_vip_alert_message(
@@ -256,21 +286,46 @@ async def publish_offer(
                 break
 
     if not is_photo:
-        try:
-            published_message = await bot.send_message(
+        async def send_formatted_message() -> Message:
+            return await bot.send_message(
                 chat_id=settings.telegram_channel_id,
                 text=message,
                 parse_mode="HTML",
                 reply_markup=reply_markup,
             )
+
+        async def send_plain_message() -> Message:
+            return await bot.send_message(
+                chat_id=settings.telegram_channel_id,
+                text=_plain_text_from_html(message),
+                parse_mode=None,
+                reply_markup=reply_markup,
+            )
+
+        try:
+            published_message = await send_formatted_message()
         except RetryAfter as exc:
             await asyncio.sleep(exc.retry_after + 1)
-            published_message = await bot.send_message(
-                chat_id=settings.telegram_channel_id,
-                text=message,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
+            try:
+                published_message = await send_formatted_message()
+            except BadRequest as exc:
+                logger.warning(
+                    "Mensagem formatada do ASIN %s foi rejeitada (%s: %s); "
+                    "tentando texto puro.",
+                    product.asin,
+                    type(exc).__name__,
+                    exc,
+                )
+                published_message = await send_plain_message()
+        except BadRequest as exc:
+            logger.warning(
+                "Mensagem formatada do ASIN %s foi rejeitada (%s: %s); "
+                "tentando texto puro.",
+                product.asin,
+                type(exc).__name__,
+                exc,
             )
+            published_message = await send_plain_message()
 
     if published_message is None or published_message.message_id is None:
         raise RuntimeError(
@@ -566,9 +621,10 @@ async def monitor_offers(
             summary.errors += 1
             summary.record_error(exc)
             logger.error(
-                "Erro do Telegram ao processar %s (%s).",
+                "Erro do Telegram ao processar %s (%s: %s)",
                 identifier,
-                type(exc).__name__,
+                exc.__class__.__name__,
+                exc,
             )
         await asyncio.sleep(REQUEST_DELAY_SECONDS)
 
