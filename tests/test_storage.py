@@ -130,6 +130,42 @@ class SQLiteOfferStoreTests(unittest.TestCase):
             self.assertTrue(store.remove_offer("B000000002"))
             self.assertIsNone(store.get_offer("B000000002"))
 
+    def test_updates_sent_offer_message_metadata_and_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                "B000000001",
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=True,
+            )
+            with closing(sqlite3.connect(store.db_path)) as connection, connection:
+                connection.execute(
+                    "UPDATE sent_offers SET sent_at = ? WHERE asin = ?",
+                    ("2000-01-01 00:00:00", "B000000001"),
+                )
+
+            self.assertTrue(
+                store.update_sent_offer(
+                    "B000000001",
+                    message_id=99,
+                    price=Decimal("75"),
+                    is_photo=False,
+                )
+            )
+
+            saved_offer = store.get_offer("B000000001")
+            self.assertEqual(saved_offer.message_id, 99)
+            self.assertEqual(saved_offer.price, 75.0)
+            self.assertFalse(saved_offer.is_photo)
+            with closing(sqlite3.connect(store.db_path)) as connection:
+                sent_at = connection.execute(
+                    "SELECT sent_at FROM sent_offers WHERE asin = ?",
+                    ("B000000001",),
+                ).fetchone()[0]
+            self.assertNotEqual(sent_at, "2000-01-01 00:00:00")
+
 
 if __name__ == "__main__":
     unittest.main()

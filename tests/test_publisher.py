@@ -967,7 +967,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(edit_args["reply_markup"])
         bot.send_message.assert_not_awaited()
 
-    async def test_updates_photo_caption_and_ignores_unchanged_message_error(self):
+    async def test_republishes_offer_when_original_message_is_missing(self):
         product = make_product(
             image_url="https://images.example.test/product.jpg",
             current_price=Decimal("75"),
@@ -978,10 +978,61 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             amazon_associate_tag="exemplo-20",
         )
         bot = self.make_bot()
+        bot.edit_message_caption.side_effect = BadRequest(
+            "Message to edit not found"
+        )
+        bot.send_photo.return_value = SimpleNamespace(message_id=204)
+
+        with (
+            TemporaryDirectory() as directory,
+            self.assertLogs("app.publisher", level="WARNING") as logs,
+        ):
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=True,
+            )
+            store.record_price(product.asin, 80.0)
+            with patch("app.publisher.fetch_product", return_value=product):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+            saved_offer = store.get_offer(product.asin)
+
+        self.assertIs(result, ProcessResult.UPDATED)
+        bot.edit_message_caption.assert_awaited_once()
+        bot.send_photo.assert_awaited_once()
+        self.assertEqual(bot.send_photo.await_args.kwargs["parse_mode"], "HTML")
+        self.assertEqual(saved_offer.message_id, 204)
+        self.assertEqual(saved_offer.price, 75.0)
+        self.assertTrue(saved_offer.is_photo)
+        self.assertIn(product.asin, logs.output[0])
+        self.assertIn("republicada como nova mensagem", logs.output[0])
+
+    async def test_updates_photo_caption_and_ignores_unchanged_message_error(self):
+        product = make_product(
+            image_url="https://images.example.test/product.jpg",
+            current_price=Decimal("75"),
+        )
+        bot = self.make_bot()
         bot.edit_message_caption.side_effect = [
             RetryAfter(1),
             BadRequest("Message is not modified"),
         ]
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            amazon_associate_tag="exemplo-20",
+            product_identifiers=(product.asin,),
+        )
+        summary = ExecutionSummary()
 
         with TemporaryDirectory() as directory:
             store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
@@ -992,22 +1043,36 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
                 price=Decimal("80"),
                 is_photo=True,
             )
-            with patch("app.publisher.fetch_product", return_value=product):
-                result = await process_product(
-                    product.asin,
-                    bot,
-                    store,
+            with (
+                patch("app.publisher.Bot") as bot_class,
+                patch("app.publisher.SQLiteOfferStore", return_value=store),
+                patch("app.publisher.fetch_product", return_value=product),
+                self.assertLogs("app.publisher", level="INFO") as logs,
+            ):
+                bot_context = bot_class.return_value
+                bot_context.__aenter__ = AsyncMock(return_value=bot)
+                bot_context.__aexit__ = AsyncMock(return_value=False)
+                await monitor_offers(
                     settings,
+                    run_once=True,
+                    summary=summary,
                 )
+            saved_price = store.get_offer(product.asin).price
 
-        self.assertIs(result, ProcessResult.UPDATED)
         self.assertEqual(bot.edit_message_caption.await_count, 2)
         edit_args = bot.edit_message_caption.await_args.kwargs
         self.assertEqual(edit_args["message_id"], 42)
         self.assertIn("Por: R$ 75,00", edit_args["caption"])
         self.assertEqual(edit_args["parse_mode"], "HTML")
         self.assertIsNotNone(edit_args["reply_markup"])
-        self.assertEqual(self.sleep_mock.await_args_list, [call(2)])
+        self.assertEqual(summary.errors, 0)
+        self.assertEqual(summary.ignored, 1)
+        self.assertEqual(saved_price, 80.0)
+        self.assertTrue(any("já contém os dados atuais" in line for line in logs.output))
+        self.assertEqual(
+            self.sleep_mock.await_args_list,
+            [call(2), call(1)],
+        )
 
     async def test_deletes_existing_offer_when_product_is_out_of_stock(self):
         product = make_product(current_price=None, in_stock=False)

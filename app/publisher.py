@@ -76,6 +76,12 @@ class ProcessResult(Enum):
     IGNORED = "ignored"
 
 
+class _OfferEditResult(Enum):
+    EDITED = "edited"
+    UNCHANGED = "unchanged"
+    MESSAGE_MISSING = "message_missing"
+
+
 def build_affiliate_url(asin: str, associate_tag: str) -> str:
     if not ASIN_PATTERN.fullmatch(asin):
         raise ValueError("ASIN inválido para gerar link de afiliado.")
@@ -342,7 +348,7 @@ async def update_offer_message(
     bot: Bot,
     settings: Settings,
     is_lowest_price: bool = False,
-) -> None:
+) -> _OfferEditResult:
     message = format_offer_message(product, analysis, is_lowest_price)
     reply_markup = _build_reply_markup(product, settings)
     while True:
@@ -363,13 +369,29 @@ async def update_offer_message(
                     parse_mode="HTML",
                     reply_markup=reply_markup,
                 )
-            return
+            return _OfferEditResult.EDITED
         except RetryAfter as exc:
             await asyncio.sleep(exc.retry_after + 1)
         except BadRequest as exc:
-            if "message is not modified" in str(exc).casefold():
-                logger.info("Mensagem %s já contém os dados atuais.", message_id)
-                return
+            error_message = str(exc).casefold()
+            if "message is not modified" in error_message:
+                logger.info(
+                    "Mensagem original do ASIN %s (%s) já contém os dados atuais.",
+                    product.asin,
+                    message_id,
+                )
+                return _OfferEditResult.UNCHANGED
+            if (
+                "message to edit not found" in error_message
+                or "message_id_invalid" in error_message
+            ):
+                logger.warning(
+                    "Mensagem original do ASIN %s (%s) não foi encontrada; "
+                    "a oferta será republicada como nova mensagem.",
+                    product.asin,
+                    message_id,
+                )
+                return _OfferEditResult.MESSAGE_MISSING
             raise
 
 
@@ -498,7 +520,7 @@ async def process_product(
             raise RuntimeError(
                 f"Oferta do ASIN {product.asin} não possui tipo de mensagem armazenado."
             )
-        await update_offer_message(
+        edit_result = await update_offer_message(
             product,
             analysis,
             stored_offer.message_id,
@@ -507,6 +529,30 @@ async def process_product(
             settings,
             is_lowest_price=is_lowest_price,
         )
+        if edit_result is _OfferEditResult.UNCHANGED:
+            return ProcessResult.IGNORED
+
+        message_id = stored_offer.message_id
+        is_photo = stored_offer.is_photo
+        if edit_result is _OfferEditResult.MESSAGE_MISSING:
+            message_id, is_photo = await publish_offer(
+                product,
+                analysis,
+                bot,
+                settings,
+                is_lowest_price=is_lowest_price,
+            )
+
+        if not store.update_sent_offer(
+            product.asin,
+            message_id=message_id,
+            price=product.current_price,
+            is_photo=is_photo,
+        ):
+            raise RuntimeError(
+                f"Não foi possível atualizar o registro da oferta do ASIN "
+                f"{product.asin}."
+            )
         await send_vip_alert_if_needed(
             product,
             analysis,
@@ -514,10 +560,8 @@ async def process_product(
             settings,
             is_lowest_price,
         )
-        if not store.update_price(product.asin, product.current_price):
-            raise RuntimeError(
-                f"Não foi possível atualizar o preço do ASIN {product.asin}."
-            )
+        if edit_result is _OfferEditResult.MESSAGE_MISSING:
+            await asyncio.sleep(PUBLISH_DELAY_SECONDS)
         logger.info("Oferta atualizada: ASIN %s.", product.asin)
         return ProcessResult.UPDATED
     if stored_offer is not None:

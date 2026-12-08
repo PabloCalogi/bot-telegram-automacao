@@ -173,6 +173,34 @@ class SQLiteOfferStore:
                 )
         return cursor.rowcount == 1
 
+    def update_sent_offer(
+        self,
+        asin: str,
+        message_id: int,
+        price: Decimal | float,
+        is_photo: bool,
+    ) -> bool:
+        normalized_asin = _normalize_asin(asin)
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE sent_offers
+                    SET sent_at = CURRENT_TIMESTAMP,
+                        message_id = ?,
+                        price = ?,
+                        is_photo = ?
+                    WHERE asin = ?
+                    """,
+                    (
+                        message_id,
+                        float(price),
+                        int(is_photo),
+                        normalized_asin,
+                    ),
+                )
+        return cursor.rowcount == 1
+
     def remove_offer(self, asin: str) -> bool:
         normalized_asin = _normalize_asin(asin)
         with closing(sqlite3.connect(self.db_path)) as connection:
