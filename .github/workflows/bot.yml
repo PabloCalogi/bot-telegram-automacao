@@ -2,8 +2,9 @@ name: Clube do Mago - Bot de Ofertas
 
 on:
   schedule:
-    # Roda automaticamente a cada 1 hora (no minuto 0)
-    - cron: '0 11-23,0-2 * * *'
+    # BRT (UTC-3): pico 10h-22h = 13h-01h UTC; madrugada 23h-09h = 02h-12h UTC.
+    - cron: "*/30 13-23,0-1 * * *"
+    - cron: "0 2-12 * * *"
   # Permite rodar manualmente clicando em um botão na aba Actions
   workflow_dispatch:
 
@@ -48,10 +49,12 @@ jobs:
           MIN_DISCOUNT_PERCENT: "15"
           ENABLE_AUTO_DISCOVERY: "true"
           DISCOVERY_MAX_ITEMS: "10"
+          DISCOVERY_MAX_ITEMS_PER_CATEGORY: "8"
           DISCOVERY_MIN_PRICE: "30"
           DISCOVERY_MAX_PRICE: "200"
           DISCOVERY_MIN_RATING: "4.3"
           DISCOVERY_MIN_REVIEWS: "50"
+          PTB_TIMEDELTA: "true"
         run: python -m app.main --once
 
       - name: Salvar banco de ofertas atualizado

@@ -118,7 +118,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             "❌ De: <s>R$ 100,00</s>\n"
             "✅ <b>Por: R$ 80,00</b>\n"
             "📉 <b>20% OFF</b> (Economize R$ 20,00)\n\n"
-            "⚡ <i>Preço e estoque sujeitos a alteração pela Amazon.</i>",
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
         )
         self.assertNotIn("https://", message)
         self.assertEqual(send_args["parse_mode"], "HTML")
@@ -258,6 +258,10 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<a href=", send_args["caption"])
         self.assertIn("📦 <b>Produto de teste</b>", send_args["caption"])
         self.assertIn("(Economize R$ 20,00)", send_args["caption"])
+        self.assertIn(
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
+            send_args["caption"],
+        )
         self.assertEqual(
             send_args["reply_markup"].inline_keyboard[0][0].url,
             "https://www.amazon.com.br/dp/B000000001?tag=exemplo-20",
@@ -297,6 +301,10 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(caption, r"📦 <b>.*\.\.\.</b>")
         self.assertIn("&amp;", caption)
         self.assertIn("&lt;especial&gt;", caption)
+        self.assertIn(
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
+            caption,
+        )
 
     async def test_falls_back_to_plain_text_when_formatted_message_is_rejected(self):
         product = Product(
@@ -341,6 +349,10 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(formatted_args["parse_mode"], "HTML")
         self.assertIsNone(plain_args["parse_mode"])
         self.assertIn("Produto & <especial>", plain_args["text"])
+        self.assertIn(
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
+            plain_args["text"],
+        )
         self.assertNotIn("<b>", plain_args["text"])
         self.assertNotIn("</b>", plain_args["text"])
         self.assertIn("can't parse entities", logs.output[-1])
@@ -492,6 +504,10 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(photo_args["parse_mode"], "HTML")
         self.assertEqual(message_args["parse_mode"], "HTML")
         self.assertEqual(photo_args["caption"], message_args["text"])
+        self.assertIn(
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
+            message_args["text"],
+        )
         self.assertEqual(
             photo_args["reply_markup"].inline_keyboard[0][0].text,
             "🛒 Ver oferta na Amazon",
@@ -1147,9 +1163,11 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             telegram_bot_token="token",
             telegram_channel_id="@canal",
             amazon_associate_tag="exemplo-20",
+            product_identifiers=(product.asin,),
         )
         bot = self.make_bot()
         bot.delete_message.side_effect = BadRequest("Message to delete not found")
+        summary = ExecutionSummary()
 
         with TemporaryDirectory() as directory:
             store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
@@ -1160,12 +1178,24 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
                 price=Decimal("80"),
                 is_photo=False,
             )
-            with patch("app.publisher.fetch_product", return_value=product):
-                result = await process_product(product.asin, bot, store, settings)
+            with (
+                patch("app.publisher.Bot") as bot_class,
+                patch("app.publisher.SQLiteOfferStore", return_value=store),
+                patch("app.publisher.fetch_product", return_value=product),
+                self.assertLogs("app.publisher", level="INFO") as logs,
+            ):
+                bot_context = bot_class.return_value
+                bot_context.__aenter__ = AsyncMock(return_value=bot)
+                bot_context.__aexit__ = AsyncMock(return_value=False)
+                await monitor_offers(settings, run_once=True, summary=summary)
 
             self.assertIsNone(store.get_offer(product.asin))
 
-        self.assertIs(result, ProcessResult.DELETED)
+        self.assertEqual(summary.errors, 0)
+        self.assertEqual(summary.deleted, 1)
+        self.assertTrue(
+            any("removida manualmente ou expirou" in line for line in logs.output)
+        )
 
     async def test_monitor_continues_after_one_or_two_blocks_then_success(self):
         for block_count in (1, 2):
@@ -1302,7 +1332,7 @@ class PublisherFormattingTests(unittest.TestCase):
         self.assertIn("📉 <b>20% OFF</b> (Economize R$ 20,00)", message)
         self.assertTrue(
             message.endswith(
-                "⚡ <i>Preço e estoque sujeitos a alteração pela Amazon.</i>"
+                "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon."
             )
         )
 

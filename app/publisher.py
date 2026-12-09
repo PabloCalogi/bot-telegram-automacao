@@ -154,7 +154,7 @@ def format_offer_message(
             f"📉 <b>{discount}% OFF</b> "
             f"(Economize R$ {_format_brl(saved_amount)})",
             "",
-            "⚡ <i>Preço e estoque sujeitos a alteração pela Amazon.</i>",
+            "⚠️ Preço e estoque sujeitos a alteração a qualquer momento pela Amazon.",
         ]
         if is_lowest_price:
             lines[0:0] = ["🚨 <b>MENOR PREÇO REGISTRADO</b>", ""]
@@ -422,11 +422,27 @@ async def delete_offer_message(
         except RetryAfter as exc:
             await asyncio.sleep(_retry_after_seconds(exc) + 1)
         except BadRequest as exc:
-            logger.info(
-                "Mensagem %s não pôde ser excluída (%s); removendo o registro local.",
-                message_id,
-                exc,
-            )
+            error_message = str(exc).casefold()
+            if any(
+                marker in error_message
+                for marker in (
+                    "message to delete not found",
+                    "message_id_invalid",
+                    "message can't be deleted",
+                )
+            ):
+                logger.info(
+                    "Mensagem %s já havia sido removida manualmente ou expirou "
+                    "no Telegram; removendo o registro local da oferta.",
+                    message_id,
+                )
+            else:
+                logger.info(
+                    "Mensagem %s não pôde ser excluída (%s); removendo o "
+                    "registro local.",
+                    message_id,
+                    exc,
+                )
             return
 
 
