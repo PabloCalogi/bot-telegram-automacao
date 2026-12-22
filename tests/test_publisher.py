@@ -29,11 +29,13 @@ def make_product(
     image_url: str | None = None,
     current_price: Decimal | None = Decimal("80"),
     in_stock: bool = True,
+    original_price: Decimal | None = Decimal("100"),
+    title: str = "Produto de teste",
 ) -> Product:
     return Product(
         asin="B000000001",
-        title="Produto de teste",
-        original_price=Decimal("100"),
+        title=title,
+        original_price=original_price,
         current_price=current_price,
         image_url=image_url,
         source_url="https://www.amazon.com.br/dp/B000000001",
@@ -1126,6 +1128,58 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             message_id=42,
         )
 
+    async def test_notifies_admin_when_published_offer_goes_out_of_stock(self):
+        product = make_product(
+            current_price=None,
+            in_stock=False,
+            title="Livro <Guia & truques>",
+        )
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            telegram_admin_chat_id="123456",
+        )
+        bot = self.make_bot()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=True,
+            )
+            with patch("app.publisher.fetch_product", return_value=product):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+            self.assertIsNone(store.get_offer(product.asin))
+
+        self.assertIs(result, ProcessResult.DELETED)
+        bot.delete_message.assert_awaited_once_with(
+            chat_id="@canal",
+            message_id=42,
+        )
+        bot.send_message.assert_awaited_once()
+        notification = bot.send_message.await_args.kwargs
+        self.assertEqual(notification["chat_id"], "123456")
+        self.assertEqual(notification["parse_mode"], "HTML")
+        self.assertIn("🔴 <b>OFERTA ENCERRADA — CLUBE DO MAGO</b>", notification["text"])
+        self.assertIn("<b>Livro &lt;Guia &amp; truques&gt;</b>", notification["text"])
+        self.assertIn("ASIN: <code>B000000001</code>", notification["text"])
+        self.assertIn("Motivo: Produto sem estoque", notification["text"])
+        self.assertIn("Último preço publicado: R$ 80,00", notification["text"])
+        self.assertIn("Preço atual consultado: Indisponível", notification["text"])
+        self.assertIn(
+            "https://www.amazon.com.br/dp/B000000001",
+            notification["text"],
+        )
+
     async def test_deletes_existing_offer_when_discount_falls_below_minimum(self):
         product = make_product(current_price=Decimal("85"))
         settings = Settings(
@@ -1156,6 +1210,252 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(result, ProcessResult.DELETED)
         bot.delete_message.assert_awaited_once()
+
+    async def test_notifies_admin_with_price_comparison_when_offer_stops_qualifying(self):
+        cases = (
+            (Decimal("85"), Decimal("100"), "Desconto abaixo do mínimo"),
+            (
+                Decimal("110"),
+                Decimal("100"),
+                "Preço atual não é menor que o original",
+            ),
+            (Decimal("80"), None, "Preço original indisponível"),
+        )
+        for current_price, original_price, reason in cases:
+            with self.subTest(reason=reason):
+                product = make_product(
+                    current_price=current_price,
+                    original_price=original_price,
+                )
+                settings = Settings(
+                    telegram_bot_token="token",
+                    telegram_channel_id="@canal",
+                    telegram_admin_chat_id="123456",
+                )
+                bot = self.make_bot()
+
+                with TemporaryDirectory() as directory:
+                    store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+                    store.initialize()
+                    store.record_sent(
+                        product.asin,
+                        message_id=42,
+                        price=Decimal("80"),
+                        is_photo=False,
+                    )
+                    with patch("app.publisher.fetch_product", return_value=product):
+                        result = await process_product(
+                            product.asin,
+                            bot,
+                            store,
+                            settings,
+                        )
+
+                    self.assertIsNone(store.get_offer(product.asin))
+
+                self.assertIs(result, ProcessResult.DELETED)
+                bot.delete_message.assert_awaited_once_with(
+                    chat_id="@canal",
+                    message_id=42,
+                )
+                bot.send_message.assert_awaited_once()
+                notification = bot.send_message.await_args.kwargs
+                self.assertEqual(notification["chat_id"], "123456")
+                self.assertIn(f"Motivo: {reason}", notification["text"])
+                self.assertIn("Último preço publicado: R$ 80,00", notification["text"])
+                expected_current_price = (
+                    "Indisponível"
+                    if current_price is None
+                    else f"R$ {current_price:.2f}".replace(".", ",")
+                )
+                self.assertIn(
+                    f"Preço atual consultado: {expected_current_price}",
+                    notification["text"],
+                )
+
+    async def test_does_not_notify_admin_for_unpublished_or_unfetched_products(self):
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            telegram_admin_chat_id="123456",
+        )
+        bot = self.make_bot()
+        product = make_product(current_price=None, in_stock=False)
+        discarded_product = make_product(current_price=Decimal("85"))
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            with patch(
+                "app.publisher.fetch_product",
+                side_effect=(product, discarded_product),
+            ):
+                stock_result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+                discarded_result = await process_product(
+                    discarded_product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+            self.assertIsNone(store.get_offer(product.asin))
+
+        self.assertIs(stock_result, ProcessResult.IGNORED)
+        self.assertIs(discarded_result, ProcessResult.IGNORED)
+        bot.delete_message.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=False,
+            )
+            with patch(
+                "app.publisher.fetch_product",
+                side_effect=AmazonScrapingError("HTTP 503 - indisponível"),
+            ):
+                with self.assertRaises(AmazonScrapingError):
+                    await process_product(
+                        product.asin,
+                        bot,
+                        store,
+                        settings,
+                    )
+
+            self.assertIsNotNone(store.get_offer(product.asin))
+
+        bot.delete_message.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+
+    async def test_missing_admin_chat_still_deletes_and_cleans_up_offer(self):
+        product = make_product(current_price=None, in_stock=False)
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+        )
+        bot = self.make_bot()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=False,
+            )
+            with (
+                patch("app.publisher.fetch_product", return_value=product),
+                self.assertLogs("app.publisher", level="DEBUG") as logs,
+            ):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+            self.assertIsNone(store.get_offer(product.asin))
+
+        self.assertIs(result, ProcessResult.DELETED)
+        bot.delete_message.assert_awaited_once()
+        bot.send_message.assert_not_awaited()
+        self.assertTrue(
+            any("TELEGRAM_ADMIN_CHAT_ID não configurado" in line for line in logs.output)
+        )
+
+    async def test_admin_notification_failure_does_not_keep_offer_or_count_error(self):
+        product = make_product(current_price=None, in_stock=False)
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            telegram_admin_chat_id="123456",
+        )
+        bot = self.make_bot()
+        bot.send_message.side_effect = TelegramError("private delivery failed")
+        summary = ExecutionSummary()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=False,
+            )
+            with (
+                patch("app.publisher.fetch_product", return_value=product),
+                self.assertLogs("app.publisher", level="WARNING") as logs,
+            ):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                    summary=summary,
+                )
+
+            self.assertIsNone(store.get_offer(product.asin))
+
+        self.assertIs(result, ProcessResult.DELETED)
+        self.assertEqual(summary.errors, 0)
+        self.assertTrue(
+            any(
+                "TelegramError: private delivery failed" in line
+                for line in logs.output
+            )
+        )
+
+    async def test_ended_offer_notification_falls_back_to_plain_text_on_bad_request(self):
+        product = make_product(current_price=None, in_stock=False)
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            telegram_admin_chat_id="123456",
+        )
+        bot = self.make_bot()
+        bot.send_message.side_effect = [BadRequest("Can't parse entities"), None]
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_sent(
+                product.asin,
+                message_id=42,
+                price=Decimal("80"),
+                is_photo=False,
+            )
+            with (
+                patch("app.publisher.fetch_product", return_value=product),
+                self.assertLogs("app.publisher", level="WARNING") as logs,
+            ):
+                await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+            self.assertIsNone(store.get_offer(product.asin))
+
+        self.assertEqual(bot.send_message.await_count, 2)
+        html_notification, plain_notification = [
+            call.kwargs for call in bot.send_message.await_args_list
+        ]
+        self.assertEqual(html_notification["parse_mode"], "HTML")
+        self.assertIsNone(plain_notification["parse_mode"])
+        self.assertNotIn("<b>", plain_notification["text"])
+        self.assertTrue(any("tentando texto puro" in line for line in logs.output))
 
     async def test_ignores_bad_request_when_deleting_missing_message(self):
         product = make_product(in_stock=False, current_price=None)

@@ -21,7 +21,7 @@ from app.amazon.client import (
 from app.amazon.models import Product
 from app.config import Settings
 from app.deals import DiscountAnalysis, analyze_discount
-from app.storage import SQLiteOfferStore
+from app.storage import SQLiteOfferStore, StoredOffer
 
 
 # Opt in to PTB's timedelta-based RetryAfter API.
@@ -494,6 +494,101 @@ async def send_health_alert_if_needed(
         )
 
 
+async def _notify_ended_offer(
+    product: Product,
+    stored_offer: StoredOffer,
+    reason: str,
+    bot: Bot,
+    settings: Settings,
+) -> None:
+    if not settings.telegram_admin_chat_id:
+        logger.debug(
+            "Notificação de oferta encerrada não enviada para o ASIN %s: "
+            "TELEGRAM_ADMIN_CHAT_ID não configurado.",
+            product.asin,
+        )
+        return
+
+    title = html.escape(" ".join(product.title.split()), quote=False)
+    asin = html.escape(product.asin, quote=False)
+    escaped_reason = html.escape(reason, quote=False)
+    last_price = (
+        "Indisponível"
+        if stored_offer.price is None
+        else f"R$ {_format_brl(Decimal(str(stored_offer.price)))}"
+    )
+    current_price = (
+        "Indisponível"
+        if not product.in_stock or product.current_price is None
+        else f"R$ {_format_brl(product.current_price)}"
+    )
+    message = (
+        "🔴 <b>OFERTA ENCERRADA — CLUBE DO MAGO</b>\n\n"
+        f"📦 <b>{title}</b>\n"
+        f"ASIN: <code>{asin}</code>\n\n"
+        f"Motivo: {escaped_reason}\n"
+        f"Último preço publicado: {last_price}\n"
+        f"Preço atual consultado: {current_price}\n\n"
+        f"🔗 https://www.amazon.com.br/dp/{asin}"
+    )
+    try:
+        await bot.send_message(
+            chat_id=settings.telegram_admin_chat_id,
+            text=message,
+            parse_mode="HTML",
+        )
+    except BadRequest as exc:
+        logger.warning(
+            "Mensagem HTML de oferta encerrada para o ASIN %s foi rejeitada "
+            "(%s: %s); tentando texto puro.",
+            product.asin,
+            type(exc).__name__,
+            exc,
+        )
+        try:
+            await bot.send_message(
+                chat_id=settings.telegram_admin_chat_id,
+                text=_plain_text_from_html(message),
+                parse_mode=None,
+            )
+        except Exception as fallback_exc:
+            logger.warning(
+                "Não foi possível notificar o encerramento da oferta do ASIN %s "
+                "(%s: %s).",
+                product.asin,
+                type(fallback_exc).__name__,
+                fallback_exc,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Não foi possível notificar o encerramento da oferta do ASIN %s "
+            "(%s: %s).",
+            product.asin,
+            type(exc).__name__,
+            exc,
+        )
+
+
+async def _delete_ended_offer(
+    product: Product,
+    stored_offer: StoredOffer | None,
+    reason: str,
+    bot: Bot,
+    store: SQLiteOfferStore,
+    settings: Settings,
+) -> bool:
+    if stored_offer is None:
+        return False
+    if stored_offer.message_id is None:
+        store.remove_offer(product.asin)
+        return False
+
+    await delete_offer_message(stored_offer.message_id, bot, settings)
+    await _notify_ended_offer(product, stored_offer, reason, bot, settings)
+    store.remove_offer(product.asin)
+    return True
+
+
 async def process_product(
     identifier: str,
     bot: Bot,
@@ -508,24 +603,36 @@ async def process_product(
     stored_offer = store.get_offer(product.asin)
     if not product.in_stock:
         logger.info("Produto sem estoque: ASIN %s.", product.asin)
-        if stored_offer is not None and stored_offer.message_id is not None:
-            await delete_offer_message(stored_offer.message_id, bot, settings)
-            store.remove_offer(product.asin)
-            return ProcessResult.DELETED
-        if stored_offer is not None:
-            store.remove_offer(product.asin)
-        return ProcessResult.IGNORED
+        deleted = await _delete_ended_offer(
+            product,
+            stored_offer,
+            "Produto sem estoque",
+            bot,
+            store,
+            settings,
+        )
+        return ProcessResult.DELETED if deleted else ProcessResult.IGNORED
 
     analysis = analyze_discount(product, settings.min_discount_percent)
     if not analysis.approved:
         logger.info("Oferta descartada para ASIN %s: %s", product.asin, analysis.reason)
-        if stored_offer is not None and stored_offer.message_id is not None:
-            await delete_offer_message(stored_offer.message_id, bot, settings)
-            store.remove_offer(product.asin)
-            return ProcessResult.DELETED
-        if stored_offer is not None:
-            store.remove_offer(product.asin)
-        return ProcessResult.IGNORED
+        if product.original_price is None:
+            reason = "Preço original indisponível"
+        elif analysis.reason == "O desconto não supera o mínimo configurado.":
+            reason = "Desconto abaixo do mínimo"
+        elif analysis.reason == "O preço atual não é menor que o preço original.":
+            reason = "Preço atual não é menor que o original"
+        else:
+            reason = analysis.reason or "Oferta deixou de atender às regras"
+        deleted = await _delete_ended_offer(
+            product,
+            stored_offer,
+            reason,
+            bot,
+            store,
+            settings,
+        )
+        return ProcessResult.DELETED if deleted else ProcessResult.IGNORED
     if product.current_price is None:
         raise RuntimeError(
             f"Oferta aprovada sem preço atual para o ASIN {product.asin}."
