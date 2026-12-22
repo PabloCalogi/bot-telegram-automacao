@@ -349,7 +349,7 @@ class AmazonClientTests(unittest.TestCase):
         unavailable_markup = (
             '<div id="unqualifiedBuyBox"></div>',
             '<div id="buybox-see-all-buying-choices"></div>',
-            "<div>Ver todas as opções de compra</div>",
+            '<div id="buybox">Ver todas as opções de compra</div>',
         )
         for markup in unavailable_markup:
             with self.subTest(markup=markup):
@@ -362,6 +362,83 @@ class AmazonClientTests(unittest.TestCase):
 
                 self.assertFalse(product.in_stock)
                 self.assertIsNone(product.current_price)
+
+    def test_valid_price_takes_precedence_over_secondary_unavailable_markers(self):
+        unavailable_markup = (
+            '<div id="outOfStock">Indisponível</div>',
+            '<div id="unqualifiedBuyBox">Sem oferta</div>',
+            '<div id="buybox-see-all-buying-choices">Ver opções</div>',
+            '<div id="outOfStock" class="aok-hidden">Indisponível</div>',
+            '<div id="unqualifiedBuyBox" style="display: none">Sem oferta</div>',
+            (
+                '<div id="buybox-see-all-buying-choices" class="a-hidden">'
+                "Ver opções</div>"
+            ),
+            '<div id="buybox"><a>Ver todas as opções de compra</a></div>',
+        )
+        for marker in unavailable_markup:
+            with self.subTest(marker=marker):
+                self.session.get.return_value = make_response(
+                    200,
+                    '<span id="productTitle">Produto disponível</span>'
+                    '<div id="availability">Em estoque</div>'
+                    '<span id="priceblock_ourprice">R$ 49,90</span>'
+                    + marker,
+                )
+
+                product = fetch_product("B000000001")
+
+                self.assertTrue(product.in_stock)
+                self.assertEqual(str(product.current_price), "49.90")
+
+    def test_ignores_auxiliary_unavailable_text_outside_main_availability(self):
+        self.session.get.return_value = make_response(
+            200,
+            """
+            <span id="productTitle">Produto disponível</span>
+            <div id="availability">Em estoque</div>
+            <div id="availability_feature_div">
+              Entrega indisponível para este endereço.
+            </div>
+            <span id="priceblock_ourprice">R$ 49,90</span>
+            """,
+        )
+
+        product = fetch_product("B000000001")
+
+        self.assertTrue(product.in_stock)
+        self.assertEqual(str(product.current_price), "49.90")
+
+    def test_main_availability_reports_out_of_stock_even_with_a_price(self):
+        self.session.get.return_value = make_response(
+            200,
+            """
+            <span id="productTitle">Produto indisponível</span>
+            <div id="availability">Não disponível.</div>
+            <span id="priceblock_ourprice">R$ 49,90</span>
+            """,
+        )
+
+        product = fetch_product("B000000001")
+
+        self.assertFalse(product.in_stock)
+        self.assertEqual(str(product.current_price), "49.90")
+
+    def test_hidden_absence_blocks_do_not_replace_missing_price_error(self):
+        self.session.get.return_value = make_response(
+            200,
+            """
+            <span id="productTitle">Livro</span>
+            <div id="unqualifiedBuyBox" class="aok-hidden"></div>
+            <div id="buybox-see-all-buying-choices" style="display: none"></div>
+            <div id="desktop_buybox" class="a-hidden">
+              No featured offers available
+            </div>
+            """,
+        )
+
+        with self.assertRaisesRegex(AmazonProductParseError, "preço atual"):
+            fetch_product("B000000001")
 
     def test_retries_temporary_curl_ssl_error(self):
         self.session.get.side_effect = [

@@ -424,28 +424,57 @@ def _get_image_url(
     return None
 
 
+def _is_visible(element: Tag) -> bool:
+    current: Tag | None = element
+    while current is not None:
+        classes = current.get("class", []) or []
+        if any(class_name in {"aok-hidden", "a-hidden"} for class_name in classes):
+            return False
+        style = current.get("style", "") or ""
+        if re.search(r"(?:^|;)\s*display\s*:\s*none\b", style, re.IGNORECASE):
+            return False
+        parent = current.parent
+        current = parent if isinstance(parent, Tag) else None
+    return True
+
+
+def _visible_text(element: Tag) -> str:
+    if not _is_visible(element):
+        return ""
+    text_parts = []
+    for child in element.children:
+        if isinstance(child, Tag):
+            child_text = _visible_text(child)
+            if child_text:
+                text_parts.append(child_text)
+        else:
+            child_text = str(child).strip()
+            if child_text:
+                text_parts.append(child_text)
+    return " ".join(text_parts)
+
+
 def _parse_product(html: str, page_url: str, asin: str) -> Product:
     if _is_amazon_block_page(html):
         logger.warning("Bloqueio de CAPTCHA/Robot Check detectado.")
         raise AmazonAccessBlocked("Bloqueio de CAPTCHA detectado.")
 
     soup = BeautifulSoup(html, "html.parser")
+    current_price = _extract_price(
+        soup,
+        CURRENT_PRICE_SELECTORS,
+        allow_component_fallback=True,
+    )
 
     title_element = soup.select_one("#productTitle")
     if title_element is None or not title_element.get_text(strip=True):
         raise _AmazonProductTitleMissing("Tag de título do produto não encontrada.")
     title = " ".join(title_element.stripped_strings)
 
-    availability_elements = soup.select(
-        "#availability, #availabilityInsideBuyBox_feature_div, "
-        "#outOfStock, #outOfStockBuyBox_feature_div, "
-        "#availability_feature_div, #unqualifiedBuyBox, "
-        "#buybox-see-all-buying-choices"
-    )
     availability = " ".join(
-        (
-            soup.get_text(" ", strip=True),
-            *(element.get_text(" ", strip=True) for element in availability_elements),
+        _visible_text(element)
+        for element in soup.select(
+            "#availability, #availabilityInsideBuyBox_feature_div"
         )
     ).casefold()
     out_of_stock = any(
@@ -453,28 +482,45 @@ def _parse_product(html: str, page_url: str, asin: str) -> Product:
         for phrase in (
             "atualmente indisponível",
             "não disponível",
-            "indisponível",
+            "indisponível no momento",
             "sem estoque",
             "fora de estoque",
             "não sabemos quando",
             "não temos previsão",
             "currently unavailable",
             "out of stock",
+        )
+    )
+
+    if not out_of_stock and current_price is None:
+        absence_selectors = (
+            "#outOfStock",
+            "#outOfStockBuyBox_feature_div",
+            "#unqualifiedBuyBox",
+            "#buybox-see-all-buying-choices",
+        )
+        has_visible_absence_block = any(
+            _is_visible(element)
+            for selector in absence_selectors
+            for element in soup.select(selector)
+        )
+        buying_choice_phrases = (
             "ver todas as opções de compra",
             "não há ofertas em destaque disponíveis",
             "no featured offers available",
             "see all buying options",
         )
-    )
-    current_price = _extract_price(
-        soup,
-        CURRENT_PRICE_SELECTORS,
-        allow_component_fallback=True,
-    )
-    if current_price is None and soup.select_one(
-        "#outOfStock, #unqualifiedBuyBox, #buybox-see-all-buying-choices"
-    ) is not None:
-        out_of_stock = True
+        buying_box_text = " ".join(
+            _visible_text(element)
+            for element in soup.select("#buybox, #desktop_buybox")
+        ).casefold()
+        has_visible_buying_choice_text = any(
+            phrase in buying_box_text for phrase in buying_choice_phrases
+        )
+        out_of_stock = (
+            has_visible_absence_block or has_visible_buying_choice_text
+        )
+
     if current_price is None and not out_of_stock:
         diagnostic_ids = (
             "tmmSwatches",
