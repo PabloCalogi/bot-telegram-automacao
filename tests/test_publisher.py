@@ -799,8 +799,8 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(discovered, ("B000000002",))
         discover_mock.assert_called_once_with(
             ("B000000001",),
-            max_items=10,
-            max_items_per_category=8,
+            max_items=18,
+            max_items_per_category=3,
             min_price=Decimal("30.0"),
             max_price=Decimal("200.0"),
             min_rating=Decimal("4.3"),
@@ -839,8 +839,8 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("mantendo os resultados" in line for line in logs.output))
         discover_mock.assert_called_once_with(
             ("B000000001",),
-            max_items=10,
-            max_items_per_category=8,
+            max_items=18,
+            max_items_per_category=3,
             min_price=Decimal("30.0"),
             max_price=Decimal("200.0"),
             min_rating=Decimal("4.3"),

@@ -145,7 +145,7 @@ class DealAnalysisTests(unittest.TestCase):
 
         self.assertEqual(settings.discovery_min_rating, Decimal("4.3"))
         self.assertEqual(settings.discovery_min_reviews, 50)
-        self.assertEqual(settings.discovery_max_items_per_category, 8)
+        self.assertEqual(settings.discovery_max_items_per_category, 3)
 
     def test_loads_products_file_ignoring_comments_blanks_and_duplicates(self):
         products = (

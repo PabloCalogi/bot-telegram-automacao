@@ -25,8 +25,8 @@ from app.amazon.client import (
 logger = logging.getLogger(__name__)
 
 
-DISCOVERY_MAX_ITEMS = 10
-DISCOVERY_MAX_ITEMS_PER_CATEGORY = 8
+DISCOVERY_MAX_ITEMS = 18
+DISCOVERY_MAX_ITEMS_PER_CATEGORY = 3
 DISCOVERY_MIN_PRICE = Decimal("30.0")
 DISCOVERY_MAX_PRICE = Decimal("200.0")
 DISCOVERY_MIN_RATING = Decimal("4.3")

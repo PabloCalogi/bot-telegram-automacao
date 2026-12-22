@@ -11,6 +11,7 @@ from app.amazon.client import (
 )
 from app.amazon.discovery import (
     DISCOVERY_CATEGORY_URLS,
+    DISCOVERY_MAX_ITEMS,
     DISCOVERY_MAX_ITEMS_PER_CATEGORY,
     discover_products,
     extract_discovered_asins,
@@ -106,7 +107,7 @@ class AmazonDiscoveryTests(unittest.TestCase):
             product_card(f"B0000000{index:02}", "80,00")
             for index in range(40, 50)
         )
-        self.assertEqual(DISCOVERY_MAX_ITEMS_PER_CATEGORY, 8)
+        self.assertEqual(DISCOVERY_MAX_ITEMS_PER_CATEGORY, 3)
 
         with patch(
             "app.amazon.discovery._fetch_page",
@@ -128,8 +129,30 @@ class AmazonDiscoveryTests(unittest.TestCase):
                 category_urls=("category-one",),
             )
 
-        self.assertEqual(len(default_limited), 8)
+        self.assertEqual(len(default_limited), 3)
         self.assertEqual(len(custom_limited), 3)
+
+    def test_default_limits_allow_three_products_from_all_six_categories(self):
+        pages = [
+            "".join(
+                product_card(
+                    f"B{category_index:02d}{item_index:07d}",
+                    "80,00",
+                )
+                for item_index in range(1, 4)
+            )
+            for category_index in range(len(DISCOVERY_CATEGORY_URLS))
+        ]
+        self.assertEqual(DISCOVERY_MAX_ITEMS, 18)
+
+        with patch(
+            "app.amazon.discovery._fetch_page",
+            side_effect=((page, 200) for page in pages),
+        ) as fetch_page:
+            products = discover_products(())
+
+        self.assertEqual(len(products), 18)
+        self.assertEqual(fetch_page.call_count, 6)
 
     def test_rejects_prohibited_voltage_clothing_and_personal_care_keywords(self):
         page_html = (

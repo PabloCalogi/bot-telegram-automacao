@@ -277,6 +277,92 @@ class AmazonClientTests(unittest.TestCase):
         with self.assertRaisesRegex(AmazonProductParseError, "preço atual"):
             fetch_product("https://www.amazon.com.br/dp/B000000001")
 
+    def test_extracts_book_price_from_whole_and_fraction_when_offscreen_is_empty(self):
+        self.session.get.return_value = make_response(
+            200,
+            """
+            <span id="productTitle">Livro</span>
+            <div id="corePriceDisplay_desktop_feature_div">
+              <span class="priceToPay">
+                <span class="a-offscreen"></span>
+                <span class="a-price">
+                  <span class="a-price-whole">1.299,</span>
+                  <span class="a-price-fraction">90</span>
+                </span>
+              </span>
+            </div>
+            """,
+        )
+
+        product = fetch_product("B000000001")
+
+        self.assertEqual(str(product.current_price), "1299.90")
+
+    def test_extracts_book_prices_from_legacy_and_format_selectors(self):
+        for selector, markup in (
+            ("price", '<span id="price">R$ 49,90</span>'),
+            ("newBuyBoxPrice", '<span id="newBuyBoxPrice">R$ 59,90</span>'),
+            (
+                "tmm paperback",
+                '<div id="tmm-grid-swatch-PAPERBACK" class="selected">'
+                '<span class="slot-price">R$ 69,90</span></div>',
+            ),
+        ):
+            with self.subTest(selector=selector):
+                self.session.get.return_value = make_response(
+                    200,
+                    '<span id="productTitle">Mangá</span>'
+                    + markup
+                    + '<span id="listPrice">R$ 89,90</span>',
+                )
+
+                product = fetch_product("B000000001")
+
+                expected_price = {
+                    "price": "49.90",
+                    "newBuyBoxPrice": "59.90",
+                    "tmm paperback": "69.90",
+                }[selector]
+                self.assertEqual(str(product.current_price), expected_price)
+                self.assertEqual(str(product.original_price), "89.90")
+
+    def test_skips_empty_or_invalid_matching_price_elements(self):
+        self.session.get.return_value = make_response(
+            200,
+            """
+            <span id="productTitle">Livro</span>
+            <div id="corePriceDisplay_desktop_feature_div">
+              <span class="priceToPay">
+                <span class="a-offscreen"></span>
+                <span class="a-offscreen">valor indisponível</span>
+                <span class="a-offscreen">R$ 39,90</span>
+              </span>
+            </div>
+            """,
+        )
+
+        product = fetch_product("B000000001")
+
+        self.assertEqual(str(product.current_price), "39.90")
+
+    def test_book_without_buy_box_is_returned_as_out_of_stock(self):
+        unavailable_markup = (
+            '<div id="unqualifiedBuyBox"></div>',
+            '<div id="buybox-see-all-buying-choices"></div>',
+            "<div>Ver todas as opções de compra</div>",
+        )
+        for markup in unavailable_markup:
+            with self.subTest(markup=markup):
+                self.session.get.return_value = make_response(
+                    200,
+                    '<span id="productTitle">Livro sem oferta</span>' + markup,
+                )
+
+                product = fetch_product("B000000001")
+
+                self.assertFalse(product.in_stock)
+                self.assertIsNone(product.current_price)
+
     def test_retries_temporary_curl_ssl_error(self):
         self.session.get.side_effect = [
             requests.exceptions.SSLError("temporary TLS failure"),

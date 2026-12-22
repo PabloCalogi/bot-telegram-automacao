@@ -34,18 +34,35 @@ REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 CURRENT_PRICE_SELECTORS = (
     "#corePriceDisplay_desktop_feature_div .priceToPay .a-offscreen",
+    "#corePrice_feature_div .priceToPay .a-offscreen",
     "#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen",
+    "#apex_desktop .priceToPay .a-offscreen",
+    "#apex_offerDisplay_desktop .priceToPay .a-offscreen",
+    ".apexPriceToPay .a-offscreen",
+    "#tmm-grid-swatch-PAPERBACK.selected .slot-price",
+    "#tmm-grid-swatch-HARDCOVER.selected .slot-price",
+    '[id^="tmm-grid-swatch-"].selected .slot-price',
+    "#tmmSwatches .swatchElement.selected .slot-price",
     "#tmmSwatches .swatchElement.selected .a-color-price",
-    "#tmmSwatches .a-color-price",
+    "#price",
+    "#newBuyBoxPrice",
+    "#buyNewSection .offer-price",
     "#priceblock_dealprice",
     "#priceblock_ourprice",
     "#price_inside_buybox",
-    ".a-price .a-offscreen",
+    "#tmmSwatches .slot-price",
+    "#tmmSwatches .a-color-price",
+    ".a-price:not(.a-text-price) .a-offscreen",
 )
 ORIGINAL_PRICE_SELECTORS = (
     "#corePriceDisplay_desktop_feature_div .basisPrice .a-offscreen",
     "#corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen",
+    "#corePrice_feature_div .basisPrice .a-offscreen",
+    "#corePrice_feature_div .a-text-price .a-offscreen",
+    "#listPrice",
     "#priceblock_listprice",
+    "#tmmSwatches .swatchElement.selected .a-text-strike",
+    '[id^="tmm-grid-swatch-"].selected .a-text-strike',
 )
 IMAGE_SELECTORS = (
     "#landingImage",
@@ -269,6 +286,55 @@ def _parse_brl_price(text: str) -> Decimal:
         raise AmazonProductParseError("O preço encontrado é inválido.") from exc
 
 
+def _extract_price(
+    soup: BeautifulSoup,
+    selectors: tuple[str, ...],
+    *,
+    allow_component_fallback: bool = False,
+) -> Decimal | None:
+    for selector in selectors:
+        for element in soup.select(selector):
+            text = element.get_text(" ", strip=True)
+            if not text:
+                continue
+            try:
+                return _parse_brl_price(text)
+            except AmazonProductParseError:
+                continue
+
+    if not allow_component_fallback:
+        return None
+
+    component_containers = (
+        "#corePriceDisplay_desktop_feature_div .priceToPay",
+        "#corePrice_feature_div .a-price:not(.a-text-price)",
+        "#apex_desktop .priceToPay",
+        "#buybox .a-price:not(.a-text-price)",
+        ".a-price:not(.a-text-price)",
+    )
+    whole_pattern = re.compile(r"(?:\d{1,3}(?:\.\d{3})+|\d+)")
+    for selector in component_containers:
+        for container in soup.select(selector):
+            for whole in container.select(".a-price-whole"):
+                price_container = whole.find_parent(class_="a-price") or container
+                fraction = price_container.select_one(".a-price-fraction")
+                if fraction is None:
+                    continue
+                whole_text = whole.get_text("", strip=True).rstrip(",.")
+                fraction_text = fraction.get_text(strip=True)
+                if (
+                    whole_pattern.fullmatch(whole_text) is None
+                    or re.fullmatch(r"\d{2}", fraction_text) is None
+                ):
+                    continue
+                try:
+                    return _parse_brl_price(f"{whole_text},{fraction_text}")
+                except AmazonProductParseError:
+                    continue
+
+    return None
+
+
 def _validated_image_url(image_url: str | None, page_url: str) -> str | None:
     if not image_url:
         return None
@@ -370,14 +436,18 @@ def _parse_product(html: str, page_url: str, asin: str) -> Product:
         raise _AmazonProductTitleMissing("Tag de título do produto não encontrada.")
     title = " ".join(title_element.stripped_strings)
 
-    availability_element = soup.select_one(
-        "#availability, #availabilityInsideBuyBox_feature_div"
+    availability_elements = soup.select(
+        "#availability, #availabilityInsideBuyBox_feature_div, "
+        "#outOfStock, #outOfStockBuyBox_feature_div, "
+        "#availability_feature_div, #unqualifiedBuyBox, "
+        "#buybox-see-all-buying-choices"
     )
-    availability = (
-        availability_element.get_text(" ", strip=True).casefold()
-        if availability_element is not None
-        else ""
-    )
+    availability = " ".join(
+        (
+            soup.get_text(" ", strip=True),
+            *(element.get_text(" ", strip=True) for element in availability_elements),
+        )
+    ).casefold()
     out_of_stock = any(
         phrase in availability
         for phrase in (
@@ -390,28 +460,47 @@ def _parse_product(html: str, page_url: str, asin: str) -> Product:
             "não temos previsão",
             "currently unavailable",
             "out of stock",
+            "ver todas as opções de compra",
+            "não há ofertas em destaque disponíveis",
+            "no featured offers available",
+            "see all buying options",
         )
     )
-    current_price_element = _first_element(soup, CURRENT_PRICE_SELECTORS)
-    if current_price_element is None and not out_of_stock:
-        raise AmazonProductParseError("Tag do preço atual não encontrada.")
-    current_price = (
-        _parse_brl_price(current_price_element.get_text(" ", strip=True))
-        if current_price_element is not None
-        else None
+    current_price = _extract_price(
+        soup,
+        CURRENT_PRICE_SELECTORS,
+        allow_component_fallback=True,
     )
+    if current_price is None and soup.select_one(
+        "#outOfStock, #unqualifiedBuyBox, #buybox-see-all-buying-choices"
+    ) is not None:
+        out_of_stock = True
+    if current_price is None and not out_of_stock:
+        diagnostic_ids = (
+            "tmmSwatches",
+            "corePrice_feature_div",
+            "corePriceDisplay_desktop_feature_div",
+            "availability",
+            "availabilityInsideBuyBox_feature_div",
+            "outOfStock",
+            "unqualifiedBuyBox",
+            "buybox-see-all-buying-choices",
+        )
+        diagnostics = {
+            element_id: " ".join(element.stripped_strings)[:160]
+            for element_id in diagnostic_ids
+            if (element := soup.find(id=element_id)) is not None
+        }
+        logger.debug("Nenhum preço atual válido encontrado; elementos relevantes: %s", diagnostics)
+        raise AmazonProductParseError("Tag do preço atual não encontrada.")
 
-    original_price = None
-    original_price_element = _first_element(soup, ORIGINAL_PRICE_SELECTORS)
-    if original_price_element is None:
+    original_price = _extract_price(
+        soup,
+        ORIGINAL_PRICE_SELECTORS,
+        allow_component_fallback=False,
+    )
+    if original_price is None:
         logger.debug("Tag do preço original não encontrada.")
-    else:
-        try:
-            original_price = _parse_brl_price(
-                original_price_element.get_text(" ", strip=True)
-            )
-        except AmazonProductParseError:
-            logger.warning("Preço original encontrado, mas não pôde ser interpretado.")
 
     return Product(
         asin=asin,
