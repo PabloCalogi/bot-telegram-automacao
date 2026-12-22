@@ -101,6 +101,7 @@ class DealAnalysisTests(unittest.TestCase):
             "TELEGRAM_CHANNEL_ID": "@test-channel",
             "TELEGRAM_ADMIN_CHAT_ID": "123456",
             "ENABLE_AUTO_DISCOVERY": "1",
+            "ENABLE_VIP_ALERTS": "true",
             "DISCOVERY_MAX_ITEMS": "7",
             "DISCOVERY_MAX_ITEMS_PER_CATEGORY": "3",
             "DISCOVERY_MIN_PRICE": "35.5",
@@ -121,6 +122,7 @@ class DealAnalysisTests(unittest.TestCase):
         self.assertEqual(settings.telegram_admin_chat_id, "123456")
         self.assertEqual(settings.vip_min_discount_percent, Decimal("30"))
         self.assertTrue(settings.enable_auto_discovery)
+        self.assertTrue(settings.enable_vip_alerts)
         self.assertEqual(settings.discovery_max_items, 7)
         self.assertEqual(settings.discovery_max_items_per_category, 3)
         self.assertEqual(settings.discovery_min_price, Decimal("35.5"))
@@ -146,6 +148,7 @@ class DealAnalysisTests(unittest.TestCase):
         self.assertEqual(settings.discovery_min_rating, Decimal("4.3"))
         self.assertEqual(settings.discovery_min_reviews, 50)
         self.assertEqual(settings.discovery_max_items_per_category, 3)
+        self.assertFalse(settings.enable_vip_alerts)
 
     def test_loads_products_file_ignoring_comments_blanks_and_duplicates(self):
         products = (

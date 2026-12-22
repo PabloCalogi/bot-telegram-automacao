@@ -21,6 +21,7 @@ from app.publisher import (
     monitor_offers,
     process_product,
     send_health_alert_if_needed,
+    send_vip_alert_if_needed,
 )
 from app.storage import SQLiteOfferStore
 
@@ -141,6 +142,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             telegram_channel_id="@canal",
             amazon_associate_tag="exemplo-20",
             telegram_admin_chat_id="123456",
+            enable_vip_alerts=True,
         )
         bot = self.make_bot()
 
@@ -181,6 +183,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             telegram_channel_id="@canal",
             amazon_associate_tag="exemplo-20",
             telegram_admin_chat_id="123456",
+            enable_vip_alerts=True,
         )
         bot = self.make_bot()
 
@@ -201,6 +204,48 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             bot.send_message.await_args_list[1].kwargs["chat_id"],
             "123456",
+        )
+
+    async def test_vip_alerts_are_disabled_by_default_even_for_lowest_or_high_discount(
+        self,
+    ):
+        product = make_product(current_price=Decimal("70"))
+        settings = Settings(
+            telegram_bot_token="token",
+            telegram_channel_id="@canal",
+            amazon_associate_tag="exemplo-20",
+            telegram_admin_chat_id="123456",
+        )
+        bot = self.make_bot()
+        analysis = analyze_discount(product, settings.min_discount_percent)
+
+        await send_vip_alert_if_needed(
+            product,
+            analysis,
+            bot,
+            settings,
+            is_lowest_price=True,
+        )
+
+        bot.send_message.assert_not_awaited()
+
+        with TemporaryDirectory() as directory:
+            store = SQLiteOfferStore(Path(directory) / "offers.sqlite3")
+            store.initialize()
+            store.record_price(product.asin, 90.0)
+            with patch("app.publisher.fetch_product", return_value=product):
+                result = await process_product(
+                    product.asin,
+                    bot,
+                    store,
+                    settings,
+                )
+
+        self.assertIs(result, ProcessResult.PUBLISHED)
+        bot.send_message.assert_awaited_once()
+        self.assertEqual(
+            bot.send_message.await_args.kwargs["chat_id"],
+            "@canal",
         )
 
     async def test_new_publication_marks_price_below_existing_history(self):

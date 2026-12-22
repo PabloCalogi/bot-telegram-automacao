@@ -44,6 +44,7 @@ class Settings:
     poll_interval_seconds: int = 3600
     telegram_admin_chat_id: str = ""
     enable_auto_discovery: bool = False
+    enable_vip_alerts: bool = False
     discovery_max_items: int = DISCOVERY_MAX_ITEMS
     discovery_max_items_per_category: int = DISCOVERY_MAX_ITEMS_PER_CATEGORY
     discovery_min_price: Decimal = DISCOVERY_MIN_PRICE
@@ -108,6 +109,10 @@ class Settings:
 
         enable_auto_discovery = (
             os.getenv("ENABLE_AUTO_DISCOVERY", "false").strip().casefold()
+            in {"true", "1"}
+        )
+        enable_vip_alerts = (
+            os.getenv("ENABLE_VIP_ALERTS", "false").strip().casefold()
             in {"true", "1"}
         )
         try:
@@ -211,6 +216,7 @@ class Settings:
             poll_interval_seconds=poll_interval_seconds,
             telegram_admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip(),
             enable_auto_discovery=enable_auto_discovery,
+            enable_vip_alerts=enable_vip_alerts,
             discovery_max_items=discovery_max_items,
             discovery_max_items_per_category=discovery_max_items_per_category,
             discovery_min_price=discovery_min_price,

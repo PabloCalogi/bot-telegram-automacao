@@ -223,6 +223,8 @@ async def send_vip_alert_if_needed(
     settings: Settings,
     is_lowest_price: bool,
 ) -> None:
+    if not settings.enable_vip_alerts:
+        return
     if not settings.telegram_admin_chat_id or not (
         is_lowest_price
         or (
